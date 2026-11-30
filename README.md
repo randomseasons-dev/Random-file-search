@@ -3,10 +3,28 @@
 A Windows desktop app that hunts the internet for a file by name.
 
 - Type file names (comma-separated packs) and optional file types.
-- Searches DuckDuckGo, Bing and Mojeek (`filetype:` and `intitle:"index of"` queries), opens each result page, collects file links and follows relevant links deeper (respects robots.txt).
-- Also searches Internet Archive, Wikimedia Commons, Zenodo, OpenAlex and GitHub, reading the full file list of every matching item.
-- Options: Match words, Match case, Strict mode, Depth.
-- Best 50 matches, re-sorted after every find.
-- **Download** tries many ways: the direct link, host-specific direct links (GitHub raw, Google Drive/Docs, Dropbox, Zenodo, SourceForge, arXiv), links on the page the server returns, the page where the file was found, Wayback Machine copies, and mirrors found by searching the exact file name. Every saved file is checked (not a web page, correct file signature, complete size).
+- **Three modes:**
+  - **Loose:** related results. Most of the words are enough, small spelling slips are allowed, and it runs extra searches with fewer words and on document sites.
+  - **Standard:** all words, any order, in the file name, link text, page title or address, with at least one in the file name.
+  - **Strict:** all words as whole words in the file name (or the file's own title). Each file is opened and checked before it is listed.
+- **Sources:**
+  - Web engines: DuckDuckGo, Bing, Brave, Startpage and Mojeek. The app opens each result page, collects file links and follows relevant links deeper (robots.txt respected). An optional Brave Search API key gives more reliable Brave results.
+  - File sites: Internet Archive, Wikimedia Commons, Zenodo, OpenAlex and GitHub.
+- **Results:**
+  - Ranked by level, and each row says why it matched.
+  - Copies of the same file are grouped ("found on N sites"), and dead links are hidden.
+  - Sites that need a login or a button (Scribd, Issuu, MuseScore…) are listed under "Pages that offer it".
+- **Torrent tick:**
+  - Only .torrent files and magnet links are listed, sorted by seeders (most first). Seeder counts are asked live from the trackers.
+  - **Download** gets the content inside the app with its built-in torrent engine, and sharing stops when the download is done.
+- **Download (normal files)** tries many ways:
+  - the direct link;
+  - host-specific direct links (GitHub raw, Google Drive/Docs, Dropbox, Zenodo, SourceForge, arXiv);
+  - other copies found during the search;
+  - links on the page the server returns, and on the page where the file was found;
+  - Wayback Machine copies;
+  - mirrors found by searching the exact file name.
+
+  Every saved file is checked: not a web page, the right file type, the full size.
 
 Build: `build.bat` (Tauri 2, needs the MSVC build tools).

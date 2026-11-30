@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::io::AsyncWriteExt;
 
+mod torrent;
+
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36";
 const APP_NAME: &str = "Internet File Searcher";
 
@@ -989,6 +991,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(Http(make_client()))
         .manage(Cancels(Mutex::new(HashSet::new())))
+        .manage(torrent::TorrentJobs::new())
         .setup(|app| {
             let v = short_version(&app.package_info().version.to_string());
             if let Some(w) = app.get_webview_window("main") {
@@ -1000,6 +1003,10 @@ pub fn run() {
             http_get,
             cancel_run,
             probe_file,
+            torrent::torrent_info,
+            torrent::torrent_scrape,
+            torrent::torrent_start,
+            torrent::torrent_cancel,
             download_try,
             cancel_download,
             app_info,

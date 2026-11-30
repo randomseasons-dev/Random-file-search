@@ -24,8 +24,8 @@ const DEPTH = {
   3: {apiPages:8,  enginePages:3, crawlLevels:2, pageBudget:800,  hostCap:30},
   4: {apiPages:25, enginePages:5, crawlLevels:3, pageBudget:2500, hostCap:60},
 };
-const LANES = {engine:5, crawl:6, api:4, probe:3};
-const PROBE_BUDGET = {loose:150, standard:150, strict:400};
+const LANES = {engine:5, crawl:6, api:4, probe:5};
+const PROBE_BUDGET = {loose:150, standard:150, strict:400, torrent:400};
 
 const MODE_HELP = {
   loose:    'Loose – related results: most of the words (about 60%), anywhere in the file name, link, page title, address or nearby text; small spelling slips are allowed. Also lists pages that offer the file.',
@@ -81,7 +81,29 @@ const SKIP_HOSTS = /(^|\.)(facebook|twitter|x|instagram|linkedin|pinterest|tikto
 // Sites that show documents but keep the download behind a login or a script button.
 const WALLED = /(^|\.)(scribd\.com|musescore\.com|issuu\.com|yumpu\.com|academia\.edu|docplayer\.(net|org|info)|pdfcoffee\.com|slideshare\.net|coursehero\.com|studocu\.com|dokumen\.pub|vdocuments\.(mx|net|site)|pdfdrive\.com|sheetmusicplus\.com|musicnotes\.com)$/;
 const DOC_SITES = ['archive.org', 'scribd.com', 'issuu.com', 'docplayer.net', 'pdfcoffee.com', 'github.com'];
-const TITLE_TYPES = new Set(['pdf', 'docx', 'xlsx', 'pptx', 'epub', 'odt']);
+const TITLE_TYPES = new Set(['pdf', 'docx', 'xlsx', 'pptx', 'epub', 'odt', 'torrent']);
+
+/* ---------------- magnet links ---------------- */
+const B32 = 'abcdefghijklmnopqrstuvwxyz234567';
+function btihHex(s){
+  if (/^[0-9a-f]{40}$/i.test(s)) return s.toLowerCase();
+  if (!/^[a-z2-7]{32}$/i.test(s)) return null;
+  let bits = '', out = '';
+  for (const c of s.toLowerCase()) bits += B32.indexOf(c).toString(2).padStart(5, '0');
+  for (let i = 0; i + 8 <= bits.length; i += 8) out += parseInt(bits.slice(i, i + 8), 2).toString(16).padStart(2, '0');
+  return out.length === 40 ? out : null;
+}
+function parseMagnet(u){
+  if (!/^magnet:\?/i.test(u)) return null;
+  let q; try { q = new URLSearchParams(u.slice(u.indexOf('?') + 1)); } catch { return null; }
+  let hash = null;
+  for (const xt of q.getAll('xt')){
+    const m = xt.match(/^urn:btih:([a-z0-9]+)$/i);
+    if (m && (hash = btihHex(m[1]))) break;
+  }
+  if (!hash) return null;
+  return {hash, name: (q.get('dn') || '').trim(), trackers: q.getAll('tr'), size: +q.get('xl') || 0};
+}
 
 /* ---------------- throttling (global, shared by search + downloads) ---------------- */
 const slots = {};
@@ -261,10 +283,11 @@ function newRun(){
   const sources = [...document.querySelectorAll('.src:checked')].map(x => x.value);
   const matchers = {};
   for (const md of ['loose', 'standard', 'strict']) matchers[md] = packs.map(p => buildMatcher(p, md, matchCase)).filter(Boolean);
+  const torrent = $('optTorrent').checked;
   const r = {
     id: 'run' + Date.now() + '_' + Math.random().toString(36).slice(2),
-    mode, opts: {matchCase}, packs, level, cfg: DEPTH[level],
-    types: parseTypes($('qType').value),
+    mode, torrent, opts: {matchCase}, packs, level, cfg: DEPTH[level],
+    types: torrent ? ['torrent'] : parseTypes($('qType').value),
     matchers, sources,
     lanes: Object.fromEntries(Object.keys(LANES).map(k => [k, {q:[], active:0}])),
     stopped:false, done:false, probeTimer:null, probesUsed:0, seq:0,
@@ -387,15 +410,51 @@ function considerLink(r, url, text, info){
   consider(r, 'web', names, {url: u.href, linkText: t, ...info});
 }
 
+// A magnet link found on a page or in search results.
+function considerMagnet(r, src, url, text, info){
+  if (r.stopped) return;
+  const mg = parseMagnet(url);
+  if (!mg) return;
+  const seenKey = 'h:' + mg.hash + '|' + (info.containerUrl || '');
+  if (r.seenUrl.has(seenKey)) return;
+  r.seenUrl.add(seenKey);
+  r.stats.scanned++;
+  if (r.src[src]) r.src[src].files++;
+  const t = (text || '').trim();
+  const name = mg.name || (t && t.length < 200 && !/magnet|download|^\W*$/i.test(t) ? t : '') || mg.hash;
+  const ctx = {link: t, title: info.container || '', path: '', near: r.mode === 'loose' ? (info.near || '') : ''};
+  const mi = {url, src, srcLabel: SOURCES[src].label, container: info.container || '', containerUrl: info.containerUrl || '',
+              size: mg.size, name, type: 'magnet', base: name, ctx, label: '', probe: null, probing: false,
+              hash: mg.hash, trackers: mg.trackers};
+  if (!evalMirror(r, mi)) return;
+  addMirror(r, mi);
+}
+
+function newGroup(r, key, mi){
+  return {key, name: mi.name, type: mi.type, mirrors: [], best: null, main: null, dead: false, verified: false,
+          hosts: 0, size: 0, seq: ++r.seq, hash: null, trackers: new Set(), seeders: undefined, leechers: -1, scraping: false};
+}
 function addMirror(r, mi){
-  const key = mi.name.toLowerCase();
+  const key = mi.hash ? 'h:' + mi.hash : mi.name.toLowerCase();
   let g = r.groups.get(key);
-  if (!g){ g = {key, name: mi.name, type: mi.type, mirrors: [], best: null, main: null, dead: false, verified: false, hosts: 0, size: 0, seq: ++r.seq}; r.groups.set(key, g); }
+  if (!g){ g = newGroup(r, key, mi); r.groups.set(key, g); }
   g.mirrors.push(mi);
   recompute(r, g);
   if (visible(r, g)) r.newest = g.key;
   scheduleRender();
   scheduleProbes(r);
+}
+// A .torrent file whose info-hash is now known joins the group of that hash.
+function rekey(r, g, m){
+  if (!m.hash || g.key === 'h:' + m.hash){ recompute(r, g); return g; }
+  const key = 'h:' + m.hash;
+  g.mirrors = g.mirrors.filter(x => x !== m);
+  if (g.mirrors.length) recompute(r, g); else r.groups.delete(g.key);
+  let t = r.groups.get(key);
+  if (!t){ t = newGroup(r, key, m); r.groups.set(key, t); }
+  t.mirrors.push(m);
+  recompute(r, t);
+  return t;
 }
 function recompute(r, g){
   const alive = g.mirrors.filter(m => !(m.probe && m.probe.dead));
@@ -404,7 +463,7 @@ function recompute(r, g){
   for (const m of alive){
     const e = evalMirror(r, m);
     if (!e) continue;
-    const verified = !!(m.probe && m.probe.ok);
+    const verified = r.torrent ? !!m.hash : !!(m.probe && m.probe.ok);
     const cand = {...e, verified, tier: e.allName && verified ? 1 : e.tierBase};
     if (!best || cmpEval(cand, best) < 0 || (cmpEval(cand, best) === 0 && verified && !best.verified)){ best = cand; main = m; }
   }
@@ -412,16 +471,29 @@ function recompute(r, g){
   g.main = main || alive[0] || g.mirrors[0];
   g.verified = alive.some(m => m.probe && m.probe.ok);
   g.size = g.main.probe?.size || g.main.size || alive.map(m => m.probe?.size || m.size).find(Boolean) || 0;
-  g.hosts = new Set(alive.map(m => hostOf(m.url))).size;
+  g.hosts = new Set(alive.map(m => hostOf(m.type === 'magnet' ? m.containerUrl : m.url))).size;
+  if (r.torrent){
+    const hm = alive.find(m => m.hash);
+    g.hash = hm ? hm.hash : null;
+    g.trackers = new Set(alive.flatMap(m => m.trackers || []));
+    const named = alive.find(m => m.probe && m.probe.ok && m.probe.title);
+    g.name = (named && named.probe.title) || (g.main && g.main.name) || g.name;
+    g.type = alive.some(m => m.type === 'torrent' && m.probe && m.probe.ok) ? 'torrent' : (g.main ? g.main.type : g.type);
+  }
 }
 function visible(r, g){ return !g.dead && !!g.best && (r.mode !== 'strict' || g.best.verified); }
-function cmpGroups(a, b){
+// Torrent mode: most seeders first (fixed); unknown counts go last.
+function cmpGroups(r, a, b){
+  if (r.torrent){
+    const s = (b.seeders ?? -1) - (a.seeders ?? -1);
+    if (s) return s;
+  }
   return cmpEval(a.best, b.best) || b.hosts - a.hosts || (b.size > 0) - (a.size > 0) || a.seq - b.seq;
 }
 function buildView(r){
   const vis = [];
   for (const g of r.groups.values()) if (visible(r, g)) vis.push(g);
-  vis.sort(cmpGroups);
+  vis.sort((a, b) => cmpGroups(r, a, b));
   r.visibleCount = vis.length;
   r.view = vis.slice(0, MAX_ROWS);
   return r.view;
@@ -442,6 +514,27 @@ function feedProbes(r){
   const L = r.lanes.probe;
   const room = () => LANES.probe - (L.q.length + L.active);
   if (room() <= 0) return;
+  if (r.torrent){
+    // read each .torrent file (info-hash, name, size), then ask trackers for seeders
+    const list = [...r.groups.values()]
+      .filter(g => !g.dead && (g.best || (!g.hash && g.mirrors.some(m => !m.probe))))
+      .sort((a, b) => ((a.best ? a.best.tier : 3.5) - (b.best ? b.best.tier : 3.5)) || a.seq - b.seq);
+    for (const g of list){
+      if (room() <= 0 || r.probesUsed >= PROBE_BUDGET.torrent) break;
+      if (g.hash){
+        if (g.seeders === undefined && !g.scraping){
+          g.scraping = true; r.probesUsed++;
+          enqueue(r, 'probe', 'probe', () => scrapeGroup(r, g));
+        }
+        continue;
+      }
+      const m = g.mirrors.find(x => x.type === 'torrent' && !x.probe && !x.probing);
+      if (!m) continue;
+      m.probing = true; r.probesUsed++;
+      enqueue(r, 'probe', 'probe', () => torrentInfo(r, g, m));
+    }
+    return;
+  }
   let list;
   if (r.mode === 'strict'){
     // strict shows checked files only: check candidates in order of promise
@@ -476,9 +569,44 @@ async function probeMirror(r, g, m){
   scheduleProbes(r);
 }
 
+async function torrentInfo(r, g, m){
+  let meta;
+  try {
+    await throttle('h:' + hostOf(m.url), 800, () => r.stopped);
+    meta = await invoke('torrent_info', {url: m.url, referer: m.containerUrl || null, runId: r.id});
+  } catch (e) {
+    m.probing = false;
+    if (r.stopped) return;
+    meta = {ok: false, note: String(e.message || e)};
+  }
+  m.probing = false;
+  if (meta.ok){
+    m.probe = {ok: true, dead: false, kind: 'torrent', title: meta.name, size: meta.size, note: ''};
+    m.size = meta.size; m.hash = meta.info_hash; m.trackers = meta.trackers; m.files = meta.files;
+  } else {
+    m.probe = {ok: false, dead: true, note: meta.note || 'not a torrent file'};
+  }
+  r.stats.probed++;
+  const t = rekey(r, g, m);
+  if (visible(r, t)) r.newest = t.key;
+  scheduleRender();
+  scheduleProbes(r);
+}
+async function scrapeGroup(r, g){
+  let res = null;
+  try { res = await invoke('torrent_scrape', {infoHash: g.hash, trackers: [...g.trackers], runId: r.id}); }
+  catch { if (r.stopped){ g.scraping = false; return; } }
+  g.scraping = false;
+  g.seeders = res ? res.seeders : -1;
+  g.leechers = res ? res.leechers : -1;
+  r.stats.probed++;
+  scheduleRender();
+  scheduleProbes(r);
+}
+
 /* ---------------- "pages that offer it" (login / button sites) ---------------- */
 function addPage(r, url, text){
-  if (r.mode === 'strict' || r.pages.has(url)) return;
+  if (r.mode === 'strict' || r.torrent || r.pages.has(url)) return;
   let path = '';
   try { path = decodeURIComponent(new URL(url).pathname); } catch {}
   const kc = r.opts.matchCase;
@@ -514,6 +642,17 @@ function engineQueries(r, pack){
   const out = [];
   const add = q => { if (!out.includes(q)) out.push(q); };
   const T = r.types;
+  if (r.torrent){
+    if (r.mode === 'strict'){ add('"' + pack + '" torrent'); add('"' + pack + '" magnet'); return out; }
+    add(pack + ' torrent'); add(pack + ' magnet'); add(pack + ' filetype:torrent');
+    if (r.mode === 'loose'){
+      const words = pack.split(' ').filter(Boolean);
+      if (words.length >= 3) for (let i = 0; i < Math.min(words.length, 3); i++) add(words.filter((_, j) => j !== i).join(' ') + ' torrent');
+      const v = variantOf(pack);
+      if (v) add(v + ' torrent');
+    }
+    return out;
+  }
   if (r.mode === 'strict'){
     const q = '"' + pack + '"';
     if (T.length) for (const t of T) add(q + ' filetype:' + t); else add(q);
@@ -558,6 +697,10 @@ function collectLinks(doc, base){
   const push = (raw, text, near) => {
     if (!raw) return;
     raw = raw.trim();
+    if (/^magnet:\?/i.test(raw)){
+      if (!seen.has(raw)){ seen.add(raw); out.push({url: raw, text: (text || '').replace(/\s+/g, ' ').trim().slice(0, 300), near: near || '', magnet: true}); }
+      return;
+    }
     if (/^(javascript|mailto|tel|data|about):/i.test(raw) || raw.startsWith('#')) return;
     let u; try { u = new URL(raw, base); } catch { return; }
     if (!/^https?:$/.test(u.protocol)) return;
@@ -585,6 +728,7 @@ function engineLinks(E, body, base){
   const doc = new DOMParser().parseFromString(body, 'text/html');
   const out = [], seen = new Set();
   for (const l of collectLinks(doc, base)){
+    if (l.magnet){ out.push(l); continue; }
     const real = unwrapEngineLink(l.url);
     if (!real) continue;
     let u; try { u = new URL(real); } catch { continue; }
@@ -625,6 +769,7 @@ async function engineSearch(r, key, query, page){
   }
   st.links += links.length;
   for (const l of links){
+    if (l.magnet || /^magnet:/i.test(l.url)){ if (r.torrent) considerMagnet(r, key, l.url, l.text, {container: E.label + ' result', containerUrl: ''}); continue; }
     if (WALLED.test(hostOf(l.url))){ addPage(r, l.url, l.text); continue; }
     enqueue(r, 'crawl', 'web', () => visit(r, l.url, 0, l.text, E.label + ' result', '', ''));
   }
@@ -732,7 +877,13 @@ async function visit(r, url, level, linkText, foundVia, referer, near){
   const title = (doc.title || '').replace(/\s+/g, ' ').trim() || host;
   const h1 = (doc.querySelector('h1')?.textContent || '').trim();
   const isIndex = /^index of\b/i.test(title) || /^index of\b/i.test(h1);
+  if (r.torrent){
+    // magnet links written in the page code (not only as <a href>)
+    for (const mm of res.body.matchAll(/magnet:\?xt=urn:btih:[A-Za-z0-9]{32,40}[^\s"'<>\\]*/gi))
+      considerMagnet(r, 'web', mm[0].replace(/&amp;/g, '&'), '', {container: title, containerUrl: base});
+  }
   for (const l of collectLinks(doc, base)){
+    if (l.magnet){ if (r.torrent) considerMagnet(r, 'web', l.url, l.text, {container: title, containerUrl: base, near: l.near}); continue; }
     let lu; try { lu = new URL(l.url); } catch { continue; }
     if (!PAGE_EXT.has(urlExt(lu))){
       considerLink(r, l.url, l.text, {container: title, containerUrl: base, size: 0, near: l.near});
@@ -765,8 +916,12 @@ async function iaItem(r, doc){
   const d = await getJSON(r, 'https://archive.org/metadata/' + enc(id), 'ia', 150, 'ia');
   const title = Array.isArray(doc.title) ? doc.title[0] : doc.title;
   for (const f of d?.files || []){
-    if (!f.name || f.source === 'metadata') continue;
-    consider(r, 'ia', [{name: f.name}], {
+    const isTorrent = /\.torrent$/i.test(f.name || '');
+    if (!f.name || (f.source === 'metadata' && !isTorrent)) continue;
+    const names = [{name: f.name}];
+    // IA names every item's torrent "<id>_archive.torrent": match it by the item title
+    if (isTorrent && title) names.push({name: String(title).replace(/[\/\\]/g, ' ') + '.torrent', label: 'item title'});
+    consider(r, 'ia', names, {
       url: 'https://archive.org/download/' + enc(id) + '/' + f.name.split('/').map(enc).join('/'),
       container: title || id, containerUrl: 'https://archive.org/details/' + enc(id), size: +f.size || 0,
     });
@@ -939,6 +1094,17 @@ async function engineLookup(key, q){
 
 // What a download needs, from a result group (or an earlier download entry, for Retry).
 function dlSpec(x){
+  if (x.mirrors && x.main && (x.hash || x.type === 'torrent' || x.type === 'magnet')){
+    // torrent: prefer a working .torrent file (no waiting for peers), else the magnet link
+    const alive = x.mirrors.filter(m => !(m.probe && m.probe.dead));
+    const tf = alive.find(m => m.type === 'torrent' && m.probe && m.probe.ok) || alive.find(m => m.type === 'torrent');
+    const mg = alive.find(m => m.type === 'magnet');
+    const trs = [...(x.trackers || [])].slice(0, 12).map(t => '&tr=' + enc(t)).join('');
+    const magnet = mg ? mg.url : x.hash ? 'magnet:?xt=urn:btih:' + x.hash + '&dn=' + enc(x.name) + trs : '';
+    return {key: x.key, torrent: true, name: x.name, type: x.type, size: x.size || 0,
+            url: tf ? tf.url : magnet, referer: tf ? (tf.containerUrl || null) : null, magnet};
+  }
+  if (x.torrent) return {...x};
   if (x.mirrors && x.main){
     const alive = x.mirrors.filter(m => !(m.probe && m.probe.dead));
     return {key: x.key, url: x.main.url, name: x.name, type: x.type, containerUrl: x.main.containerUrl || '',
@@ -956,6 +1122,7 @@ function startDownload(x){
   downloads.delete(spec.key);
   downloads.set(spec.key, d);
   renderAll();
+  if (d.torrent){ startTorrent(d, d.url); return; }
   runDownload(d).catch(e => { d.state = 'failed'; d.log.push('error: ' + (e.message || e)); }).finally(() => {
     if (d.state === 'working') d.state = 'failed';
     d.status = d.state === 'done' ? 'saved' : d.state === 'cancelled' ? 'cancelled' : 'failed – tried ' + d.tried + ' way' + (d.tried === 1 ? '' : 's');
@@ -1052,7 +1219,49 @@ function cancelDownload(key){
   const d = downloads.get(key);
   if (!d || d.state !== 'working') return;
   d.cancel = true;
+  if (d.torrent){ invoke('torrent_cancel', {job: d.id}).catch(() => {}); return; }
   invoke('cancel_download', {job: d.id}).catch(() => {});
+}
+
+/* ---------------- torrent downloads (built-in torrent engine) ---------------- */
+async function startTorrent(d, source){
+  if (!source){ d.state = 'failed'; d.status = 'failed – no torrent file or magnet link'; renderAll(); return; }
+  d.source = source;
+  d.id = 'tj' + (++dlSeq) + '_' + Date.now(); // fresh job id per attempt
+  d.method = /^magnet:/i.test(source) ? 'magnet link' : 'torrent file';
+  d.status = /^magnet:/i.test(source) ? 'getting the file list from peers…' : 'reading the torrent file…';
+  d.got = 0; d.total = d.size || 0;
+  renderAll();
+  try {
+    await invoke('torrent_start', {job: d.id, source, referer: source === d.url ? d.referer : null, dir: await getDlDir(), name: d.name});
+  } catch (e) {
+    d.state = 'failed'; d.status = 'failed – ' + (e.message || e); renderAll();
+  }
+}
+function onTorrentProgress(p){
+  let d = null;
+  for (const x of downloads.values()) if (x.id === p.job){ d = x; break; }
+  if (!d) return;
+  if (p.name) d.name = p.name;
+  d.got = p.got; d.total = p.total || d.total;
+  if (p.phase === 'metadata'){
+    d.status = /^magnet:/i.test(d.source || '') ? 'getting the file list from peers…' : 'reading the torrent file…';
+  } else if (p.phase === 'downloading'){
+    d.path = p.path;
+    d.status = 'downloading · ' + p.speed_mbps.toFixed(2) + ' MB/s · ' + p.peers + ' peer' + (p.peers === 1 ? '' : 's');
+  } else if (p.phase === 'done'){
+    d.state = 'done'; d.path = p.path; d.got = d.total;
+    d.log.push('✓ ' + d.method + ' – saved ' + fmtSize(d.total) + ' (sharing stopped)');
+    d.status = 'saved';
+  } else if (p.phase === 'cancelled'){
+    d.state = 'cancelled'; d.status = 'cancelled – the part already downloaded is kept';
+    d.log.push('✗ ' + d.method + ' – cancelled');
+  } else if (p.phase === 'failed'){
+    d.log.push('✗ ' + d.method + ' – ' + p.error);
+    if (!d.cancel && d.magnet && d.source !== d.magnet){ startTorrent(d, d.magnet); return; } // torrent file failed: try the magnet
+    d.state = 'failed'; d.status = 'failed – ' + p.error;
+  }
+  scheduleRender();
 }
 
 async function getDlDir(){
@@ -1085,9 +1294,23 @@ const LEVELS = {
 };
 const KIND = {pdf: 'PDF', zip: 'file (zip-based)', ole: 'Office file', other: 'file'};
 
+function seedCell(g){
+  if (!g.hash || g.seeders === undefined) return '<span class="chk wait">checking…</span>';
+  if (g.seeders < 0) return '<span class="sub" title="No tracker answered">? seeders</span>';
+  return `<b class="seeds${g.seeders ? '' : ' zero'}">${g.seeders.toLocaleString()}</b> <span class="sub">seeders</span>` +
+    (g.leechers >= 0 ? `<div class="sub">${g.leechers.toLocaleString()} leechers</div>` : '');
+}
 function checkText(g){
   const m = g.main;
   if (!m) return '';
+  if (run && run.torrent){
+    const tf = g.mirrors.find(x => x.type === 'torrent' && x.probe && x.probe.ok);
+    if (tf) return '<span class="chk ok">✓ torrent file</span>' + (tf.files ? ' · ' + tf.files + ' file' + (tf.files === 1 ? '' : 's') : '');
+    if (g.hash) return '<span class="chk ok">✓ magnet link</span>';
+    if (g.mirrors.some(x => x.probing)) return '<span class="chk wait">reading torrent…</span>';
+    const bad = g.mirrors.find(x => x.probe && !x.probe.ok);
+    return bad ? '<span class="chk bad">✗ ' + html(bad.probe.note) + '</span>' : '';
+  }
   if (m.probing) return '<span class="chk wait">checking…</span>';
   if (!m.probe) return '';
   if (m.probe.ok){
@@ -1117,7 +1340,7 @@ function renderRows(){
   if (!view.length){
     const msg = !r ? 'Type a file name and press Search.'
       : !r.done ? (r.mode === 'strict' ? 'Searching… files appear here once they are checked.' : 'Searching… no matching files yet.')
-      : 'No matching files found.' + (r.mode !== 'loose' ? ' Try Loose mode for related results.' : '');
+      : (r.torrent ? 'No matching torrents found.' : 'No matching files found.') + (r.mode !== 'loose' ? ' Try Loose mode for related results.' : '');
     tb.innerHTML = '<tr><td colspan="8" class="empty">' + msg + '</td></tr>';
     return;
   }
@@ -1128,7 +1351,7 @@ function renderRows(){
     return `
     <tr class="${g.key === r.newest ? 'new' : ''}">
       <td class="n">${i + 1}</td>
-      <td class="lv"><span class="lvl l${t}" title="${html(LEVELS[t][1])}">${t} · ${LEVELS[t][0]}</span></td>
+      <td class="lv">${r.torrent ? seedCell(g) + '<div class="sub">' : ''}<span class="lvl l${t}" title="${html(LEVELS[t][1])}">${t} · ${LEVELS[t][0]}</span>${r.torrent ? '</div>' : ''}</td>
       <td class="name">${link(m.url, g.name)}${label}${g.hosts > 1 ? `<div class="sub">found on ${g.hosts} sites</div>` : ''}</td>
       <td>${g.type ? '<span class="tag">' + html(g.type) + '</span>' : ''}</td>
       <td style="white-space:nowrap">${fmtSize(g.size)}</td>
@@ -1213,6 +1436,7 @@ function startSearch(){
   $('btnSearch').disabled = true;
   $('btnStop').disabled = false;
   $('pagesBox').open = r.mode === 'loose';
+  $('thLevel').textContent = r.torrent ? 'Seeders' : 'Level';
   scheduleRender(); renderStatus();
   clearInterval(statusTimer);
   statusTimer = setInterval(renderStatus, 400);
@@ -1268,6 +1492,13 @@ $('braveKey').addEventListener('change', () => {
 });
 $('braveKeyLink').addEventListener('click', e => { e.preventDefault(); invoke('open_url', {url: 'https://brave.com/search/api/'}).catch(() => {}); });
 
+listen('torrent-progress', ev => onTorrentProgress(ev.payload));
+function syncTorrentTick(){
+  const on = $('optTorrent').checked;
+  $('qType').disabled = on;
+  $('torHint').hidden = !on;
+}
+$('optTorrent').addEventListener('change', syncTorrentTick);
 listen('dl-progress', ev => {
   const p = ev.payload;
   for (const d of downloads.values()) if (d.id === p.job){ d.got = p.got; d.total = p.total; scheduleRender(); break; }
@@ -1280,16 +1511,18 @@ try {
     if (saved.mode){ const el = document.querySelector('input[name=mode][value="' + saved.mode + '"]'); if (el) el.checked = true; }
     $('optCase').checked = !!saved.matchCase;
     if (saved.depth) $('optDepth').value = saved.depth;
+    $('optTorrent').checked = !!saved.torrent;
     if (saved.sources) for (const c of document.querySelectorAll('.src')) c.checked = saved.sources.includes(c.value);
   }
   $('braveKey').value = braveKey();
   $('braveKeyState').textContent = braveKey() ? 'key saved – Brave uses the API' : '';
 } catch {}
 showModeHelp();
+syncTorrentTick();
 document.addEventListener('change', () => {
   try {
     localStorage.setItem('opts2', JSON.stringify({
-      mode: currentMode(), matchCase: $('optCase').checked, depth: $('optDepth').value,
+      mode: currentMode(), matchCase: $('optCase').checked, depth: $('optDepth').value, torrent: $('optTorrent').checked,
       sources: [...document.querySelectorAll('.src:checked')].map(x => x.value),
     }));
   } catch {}

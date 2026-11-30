@@ -19,8 +19,12 @@
       </div>
       <div>
         <label class="f" for="qType">File type</label>
-        <input type="text" id="qType" placeholder="e.g.  pdf, docx, epub" autocomplete="off" spellcheck="false">
+        <div class="typerow">
+          <input type="text" id="qType" placeholder="e.g.  pdf, docx, epub" autocomplete="off" spellcheck="false">
+          <label class="tor" title="Only .torrent files and magnet links, most seeders first. Download gets the content inside this app."><input type="checkbox" id="optTorrent"> Torrent</label>
+        </div>
         <div class="hint">Optional. Comma-separated. Empty = any type.</div>
+        <div class="hint tor-hint" id="torHint" hidden>Torrent: only .torrent files and magnet links, sorted by seeders (most first). Download gets the content inside this app; sharing stops when it is done.</div>
       </div>
     </div>
 
@@ -82,7 +86,7 @@
 
   <div class="results">
     <table>
-      <thead><tr><th>#</th><th>Level</th><th>File</th><th>Type</th><th>Size</th><th>Why</th><th>Found in</th><th>Download</th></tr></thead>
+      <thead><tr><th>#</th><th id="thLevel">Level</th><th>File</th><th>Type</th><th>Size</th><th>Why</th><th>Found in</th><th>Download</th></tr></thead>
       <tbody id="rows"><tr><td colspan="8" class="empty">Type a file name and press Search.</td></tr></tbody>
     </table>
   </div>

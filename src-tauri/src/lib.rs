@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::io::AsyncWriteExt;
 
+mod creds;
+mod sites;
 mod torrent;
 
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36";
@@ -196,6 +198,24 @@ fn is_text_type(ct: &str) -> bool {
         || ct.contains("javascript")
 }
 
+/// Text in the page's own character set (Russian forums often use windows-1251).
+fn decode_body(body: &[u8], content_type: &str) -> String {
+    let from_header = content_type.split("charset=").nth(1).map(|c| c.trim_matches(|x: char| x == '"' || x == '\'' || x == ';' || x.is_whitespace()).to_string());
+    let label = from_header.or_else(|| {
+        let head = String::from_utf8_lossy(&body[..body.len().min(4096)]).to_lowercase();
+        let i = head.find("charset=")?;
+        let rest = &head[i + 8..];
+        let v: String = rest.trim_start_matches(['"', '\'']).chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+        Some(v)
+    });
+    if let Some(enc) = label.and_then(|l| encoding_rs::Encoding::for_label(l.as_bytes())) {
+        if enc != encoding_rs::UTF_8 {
+            return enc.decode(body).0.into_owned();
+        }
+    }
+    String::from_utf8_lossy(body).into_owned()
+}
+
 #[derive(Serialize)]
 struct FetchResult {
     status: u16,
@@ -271,6 +291,7 @@ async fn fetch_page(
     } else {
         "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
     };
+    let url = creds::fill_url(&url);
     let mut req = client
         .get(&url)
         .timeout(Duration::from_secs(40))
@@ -279,7 +300,7 @@ async fn fetch_page(
     if let Some(r) = referer.filter(|r| !r.is_empty()) {
         req = req.header(reqwest::header::REFERER, r);
     }
-    for (k, v) in headers.unwrap_or_default() {
+    for (k, v) in headers.unwrap_or_default().into_iter().chain(creds::auth_headers(&url)) {
         req = req.header(k.as_str(), v.as_str());
     }
     let mut resp = req.send().await.map_err(short_err)?;
@@ -307,6 +328,7 @@ async fn fetch_page(
             }
         }
     }
+    let text = decode_body(&body, &content_type);
     Ok(FetchResult {
         status,
         final_url,
@@ -314,7 +336,7 @@ async fn fetch_page(
         length,
         filename,
         is_text,
-        body: String::from_utf8_lossy(&body).into_owned(),
+        body: text,
     })
 }
 
@@ -426,6 +448,7 @@ async fn download_try(
     expect_ext: String,
 ) -> Result<DlResult, String> {
     let cancelled = || cancels.0.lock().map(|s| s.contains(&job)).unwrap_or(false);
+    let url = creds::fill_url(&url);
     let mut req = http
         .0
         .get(&url)
@@ -433,6 +456,9 @@ async fn download_try(
         .header(reqwest::header::ACCEPT_LANGUAGE, "en-US,en;q=0.9");
     if let Some(r) = referer.filter(|r| !r.is_empty()) {
         req = req.header(reqwest::header::REFERER, r);
+    }
+    for (k, v) in creds::auth_headers(&url) {
+        req = req.header(k.as_str(), v.as_str());
     }
     let mut resp = match tokio::time::timeout(Duration::from_secs(60), req.send()).await {
         Err(_) => return Ok(fail("no answer (timed out)")),
@@ -800,6 +826,9 @@ async fn ranged_get(client: &reqwest::Client, url: &str, referer: &Option<String
     if let Some(r) = referer.as_ref().filter(|r| !r.is_empty()) {
         req = req.header(reqwest::header::REFERER, r.as_str());
     }
+    for (k, v) in creds::auth_headers(url) {
+        req = req.header(k.as_str(), v.as_str());
+    }
     req.send().await
 }
 
@@ -992,10 +1021,18 @@ pub fn run() {
         .manage(Http(make_client()))
         .manage(Cancels(Mutex::new(HashSet::new())))
         .manage(torrent::TorrentJobs::new())
+        .manage(sites::SiteWins::default())
         .setup(|app| {
             let v = short_version(&app.package_info().version.to_string());
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.set_title(&format!("{APP_NAME} {v}"));
+                // hidden site windows must not keep the app running
+                let h = app.handle().clone();
+                w.on_window_event(move |e| {
+                    if let tauri::WindowEvent::Destroyed = e {
+                        h.exit(0);
+                    }
+                });
             }
             Ok(())
         })
@@ -1007,6 +1044,13 @@ pub fn run() {
             torrent::torrent_scrape,
             torrent::torrent_start,
             torrent::torrent_cancel,
+            creds::cred_get,
+            creds::cred_set,
+            creds::cred_delete,
+            sites::site_fetch,
+            sites::site_login_window,
+            sites::site_window_show,
+            sites::site_download,
             download_try,
             cancel_download,
             app_info,

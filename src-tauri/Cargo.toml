@@ -1,6 +1,6 @@
 [package]
 name = "internet-file-searcher"
-version = "1.3.0"
+version = "1.4.0"
 description = "Internet File Searcher"
 authors = ["RandomSeasons"]
 edition = "2021"
@@ -23,6 +23,8 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 tokio = { version = "1", features = ["time", "fs", "io-util", "net", "rt", "sync", "macros"] }
 librqbit = { version = "9.1", default-features = false, features = ["rust-tls"] }
 sha1 = "0.10"
+keyring = { version = "3", features = ["windows-native"] }
+encoding_rs = "0.8"
 
 [profile.release]
 opt-level = 3

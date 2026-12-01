@@ -59,6 +59,7 @@
       <label><input type="checkbox" class="src" value="zenodo" checked> Zenodo</label>
       <label><input type="checkbox" class="src" value="openalex" checked> OpenAlex</label>
       <label><input type="checkbox" class="src" value="github" checked> GitHub</label>
+      <label><input type="checkbox" class="src" value="hf" checked> Hugging Face</label>
     </div>
 
     <div class="adv">
@@ -73,6 +74,19 @@
       <span id="dlDir" class="path"></span>
       <button class="small" id="btnDir">Change…</button>
       <button class="small" id="btnOpenDir">Open folder</button>
+      <span class="grp">Logins:</span>
+      <button class="small" id="btnLogins" title="Saved logins for sites that need one (RuTracker, Kaggle, …). Every site with a saved login is searched too.">Logins…</button>
+    </div>
+
+    <div class="loginpanel" id="loginPanel" hidden>
+      <div class="lptop">
+        <h2>Logins</h2>
+        <button class="small" id="btnLoginsClose">Close</button>
+      </div>
+      <div class="hint">Every site with a saved login is searched too: torrent sites when Torrent is ticked, file / data sites when it is not.
+        Passwords and keys are kept in Windows Credential Manager (encrypted for your Windows user), never in a plain file.
+        Sites with a login CAPTCHA or a "checking your browser" page open in their own window: your id and password are filled in, you press the site's login button and pass the check yourself; the window then stays logged in.</div>
+      <div id="loginList"></div>
     </div>
 
     <div class="actions">
@@ -101,6 +115,7 @@
     <div id="dlList"></div>
   </div>
 </div>
+<script src="sites.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

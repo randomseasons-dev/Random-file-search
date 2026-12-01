@@ -176,6 +176,7 @@ fn read_meta(bytes: &[u8]) -> TorrentMeta {
 }
 
 async fn fetch_torrent(client: &reqwest::Client, url: &str, referer: &Option<String>) -> Result<Vec<u8>, String> {
+    let url = &crate::creds::fill_url(url);
     let mut req = client
         .get(url)
         .timeout(Duration::from_secs(40))
@@ -457,7 +458,12 @@ async fn run_torrent(
         let folder = base.join(sanitize(if p.name.is_empty() { "torrent download" } else { &p.name }));
         (AddTorrent::from_url(source.to_string()), folder)
     } else {
-        let bytes = fetch_torrent(client, source, referer).await?;
+        // a .torrent URL, or a .torrent file already saved by a site window
+        let bytes = if std::path::Path::new(source).is_file() {
+            std::fs::read(source).map_err(|e| e.to_string())?
+        } else {
+            fetch_torrent(client, source, referer).await?
+        };
         let meta = read_meta(&bytes);
         if !meta.ok {
             return Err(meta.note);

@@ -17,6 +17,11 @@ A Windows desktop app that hunts the internet for a file by name.
 - **Torrent tick:**
   - Only .torrent files and magnet links are listed, sorted by seeders (most first). Seeder counts are asked live from the trackers.
   - **Download** gets the content inside the app with its built-in torrent engine, and sharing stops when the download is done.
+- **Logins:** save your id + password (or key / token) for sites that need one. Every site with a saved login is searched too. Passwords stay in Windows Credential Manager.
+  - Torrent sites: RuTracker, NNM-Club (works without a login), Kinozal, FileList (API passkey), TorrentLeech, IPTorrents.
+  - File / data sites: GitHub (token), Hugging Face (token), Kaggle (API key), MuseScore.
+  - Sites with a login CAPTCHA or a "checking your browser" page open in their own window. Your id and password are filled in, and you press the site's login button and pass the check yourself. The window stays logged in, and searches run in it.
+- Russian and other non-UTF-8 pages (windows-1251…) are read in their own character set.
 - **Download (normal files)** tries many ways:
   - the direct link;
   - host-specific direct links (GitHub raw, Google Drive/Docs, Dropbox, Zenodo, SourceForge, arXiv);

@@ -119,3 +119,16 @@ label.tor input{width:16px;height:16px;accent-color:var(--accent)}
 .tor-hint{color:var(--accent)}
 b.seeds{font-size:15px;color:var(--good)}
 b.seeds.zero{color:var(--bad)}
+/* 1.4: Logins panel */
+.loginpanel{margin-top:12px;border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:var(--bg)}
+.loginpanel[hidden]{display:none}
+.lptop{display:flex;justify-content:space-between;align-items:center}
+.lptop h2{margin:0}
+.loginpanel h3{font-size:13px;margin:14px 0 6px;color:var(--muted);text-transform:uppercase;letter-spacing:.03em}
+.login{padding:8px 0;border-bottom:1px solid var(--line)}
+.login:last-child{border-bottom:none}
+.lhead{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.lrow{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;align-items:center}
+.lrow input{padding:5px 8px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--text);font-size:13px;width:210px;max-width:100%}
+.lstatus.ok{color:var(--good)} .lstatus.bad{color:var(--bad)}
+a.small-link{font-size:12px;font-weight:400}

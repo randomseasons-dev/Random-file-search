@@ -24,7 +24,7 @@ const DEPTH = {
   3: {apiPages:8,  enginePages:3, crawlLevels:2, pageBudget:800,  hostCap:30},
   4: {apiPages:25, enginePages:5, crawlLevels:3, pageBudget:2500, hostCap:60},
 };
-const LANES = {engine:5, crawl:6, api:4, probe:5};
+const LANES = {engine:5, crawl:6, api:4, probe:5, site:3};
 const PROBE_BUDGET = {loose:150, standard:150, strict:400, torrent:400};
 
 const MODE_HELP = {
@@ -45,6 +45,15 @@ const SOURCES = {
   zenodo:    {label:'Zenodo', kind:'api'},
   openalex:  {label:'OpenAlex', kind:'api'},
   github:    {label:'GitHub', kind:'api'},
+  hf:        {label:'Hugging Face', kind:'api'},
+  rutracker: {label:'RuTracker', kind:'site'},
+  nnmclub:   {label:'NNM-Club', kind:'site'},
+  kinozal:   {label:'Kinozal', kind:'site'},
+  filelist:  {label:'FileList', kind:'site'},
+  torrentleech: {label:'TorrentLeech', kind:'site'},
+  iptorrents:{label:'IPTorrents', kind:'site'},
+  kaggle:    {label:'Kaggle', kind:'site'},
+  musescore: {label:'MuseScore', kind:'site'},
 };
 
 const ENGINES = {
@@ -298,7 +307,9 @@ function newRun(){
     src:{}, started:Date.now(),
   };
   const engines = sources.filter(s => ENGINES[s]);
-  r.chips = [...engines, ...(engines.length ? ['web'] : []), ...sources.filter(s => !ENGINES[s])];
+  r.sites = activeSites(torrent);
+  const apis = sources.filter(s => !ENGINES[s] && (!torrent || s === 'ia'));
+  r.chips = [...engines, ...(engines.length ? ['web'] : []), ...apis, ...r.sites.map(s => s.id)];
   for (const s of r.chips) r.src[s] = {req:0, files:0, err:0, pages:0, links:0, state:'running', last:''};
   return r;
 }
@@ -435,7 +446,7 @@ function newGroup(r, key, mi){
           hosts: 0, size: 0, seq: ++r.seq, hash: null, trackers: new Set(), seeders: undefined, leechers: -1, scraping: false};
 }
 function addMirror(r, mi){
-  const key = mi.hash ? 'h:' + mi.hash : mi.name.toLowerCase();
+  const key = mi.hash ? 'h:' + mi.hash : mi.site ? 'site:' + mi.site + ':' + mi.url : mi.name.toLowerCase();
   let g = r.groups.get(key);
   if (!g){ g = newGroup(r, key, mi); r.groups.set(key, g); }
   g.mirrors.push(mi);
@@ -461,9 +472,10 @@ function recompute(r, g){
   g.dead = !alive.length;
   let best = null, main = null;
   for (const m of alive){
-    const e = evalMirror(r, m);
+    const e = evalMirror(r, m) || (m.forced ? {pack: r.packs[0], n: 1, found: 0, inName: 0, allName: false, inOrder: false,
+      extra: 0, tierBase: 4, why: 'found by the ' + m.srcLabel + ' search'} : null);
     if (!e) continue;
-    const verified = r.torrent ? !!m.hash : !!(m.probe && m.probe.ok);
+    const verified = m.site ? true : r.torrent ? !!m.hash : !!(m.probe && m.probe.ok);
     const cand = {...e, verified, tier: e.allName && verified ? 1 : e.tierBase};
     if (!best || cmpEval(cand, best) < 0 || (cmpEval(cand, best) === 0 && verified && !best.verified)){ best = cand; main = m; }
   }
@@ -479,6 +491,14 @@ function recompute(r, g){
     const named = alive.find(m => m.probe && m.probe.ok && m.probe.title);
     g.name = (named && named.probe.title) || (g.main && g.main.name) || g.name;
     g.type = alive.some(m => m.type === 'torrent' && m.probe && m.probe.ok) ? 'torrent' : (g.main ? g.main.type : g.type);
+    // seeders listed by a login site
+    const sm = alive.filter(m => m.site);
+    if (sm.length){
+      const seeds = sm.map(m => m.seeders).filter(v => v != null);
+      g.seeders = seeds.length ? Math.max(...seeds) : -1;
+      const le = sm.map(m => m.leechers).filter(v => v != null);
+      g.leechers = le.length ? Math.max(...le) : -1;
+    }
   }
 }
 function visible(r, g){ return !g.dead && !!g.best && (r.mode !== 'strict' || g.best.verified); }
@@ -507,7 +527,7 @@ function scheduleProbes(r){
 function nextMirrorToProbe(g){
   if (g.dead || (g.best && g.best.verified)) return null;
   const order = [g.main, ...g.mirrors.filter(m => m !== g.main)];
-  return order.find(m => m && !m.probe && !m.probing && !(m.probe && m.probe.dead)) || null;
+  return order.find(m => m && !m.site && !m.probe && !m.probing && !(m.probe && m.probe.dead)) || null;
 }
 function feedProbes(r){
   if (r.stopped) return;
@@ -528,7 +548,7 @@ function feedProbes(r){
         }
         continue;
       }
-      const m = g.mirrors.find(x => x.type === 'torrent' && !x.probe && !x.probing);
+      const m = g.mirrors.find(x => x.type === 'torrent' && !x.site && !x.probe && !x.probing);
       if (!m) continue;
       m.probing = true; r.probesUsed++;
       enqueue(r, 'probe', 'probe', () => torrentInfo(r, g, m));
@@ -976,6 +996,30 @@ async function ghSearch(r, pack, page){
     enqueue(r, 'api', 'github', () => ghTree(r, repo), true);
   }
   if (items.length === 10 && page < r.cfg.apiPages) enqueue(r, 'api', 'github', () => ghSearch(r, pack, page + 1));
+  // with a saved token: also search file paths in code (needs a login)
+  if (page === 1 && credInfo.github && credInfo.github.has_secret) enqueue(r, 'api', 'github', () => ghCode(r, pack));
+}
+async function ghCode(r, pack){
+  const d = await getJSON(r, 'https://api.github.com/search/code?q=' + enc(pack + ' in:path') + '&per_page=50', 'gh-search', 6500, 'github');
+  for (const it of d?.items || []){
+    if (!it.repository) continue;
+    consider(r, 'github', [{name: it.path}], {url: it.html_url, container: it.repository.full_name, containerUrl: it.repository.html_url, size: 0});
+  }
+}
+async function hfSearch(r, pack){
+  for (const kind of ['models', 'datasets']){
+    const d = await getJSON(r, 'https://huggingface.co/api/' + kind + '?search=' + enc(pack) + '&limit=' + (10 * r.cfg.apiPages) + '&full=true', 'hf', 400, 'hf');
+    for (const it of Array.isArray(d) ? d : []){
+      const id = it.id || it.modelId;
+      if (!id) continue;
+      const base = kind === 'datasets' ? 'https://huggingface.co/datasets/' + id : 'https://huggingface.co/' + id;
+      for (const sb of it.siblings || []){
+        const f = sb.rfilename;
+        if (!f) continue;
+        consider(r, 'hf', [{name: f}], {url: base + '/resolve/main/' + f.split('/').map(enc).join('/'), container: id, containerUrl: base, size: 0});
+      }
+    }
+  }
 }
 async function ghTree(r, repo){
   if (r.ghBlocked) return;
@@ -997,6 +1041,7 @@ const API_STARTERS = {
   zenodo:   (r, p) => zenodoSearch(r, p, 1),
   openalex: (r, p) => openalexSearch(r, p, 1),
   github:   (r, p) => ghSearch(r, p, 1),
+  hf:       (r, p) => hfSearch(r, p),
 };
 
 /* ---------------- downloads: try many ways ---------------- */
@@ -1094,6 +1139,12 @@ async function engineLookup(key, q){
 
 // What a download needs, from a result group (or an earlier download entry, for Retry).
 function dlSpec(x){
+  if (x.mirrors && x.main && x.main.site){
+    // found on a login site: that site provides the file / torrent
+    const m = x.main;
+    return {key: x.key, torrent: x.type === 'torrent', site: m.site, dl: m.dl, topic: m.url, name: x.name, type: x.type,
+            size: x.size || 0, url: m.dl || m.url, referer: null, magnet: '', containerUrl: m.url, others: []};
+  }
   if (x.mirrors && x.main && (x.hash || x.type === 'torrent' || x.type === 'magnet')){
     // torrent: prefer a working .torrent file (no waiting for peers), else the magnet link
     const alive = x.mirrors.filter(m => !(m.probe && m.probe.dead));
@@ -1104,7 +1155,7 @@ function dlSpec(x){
     return {key: x.key, torrent: true, name: x.name, type: x.type, size: x.size || 0,
             url: tf ? tf.url : magnet, referer: tf ? (tf.containerUrl || null) : null, magnet};
   }
-  if (x.torrent) return {...x};
+  if (x.torrent || x.site) return {...x};
   if (x.mirrors && x.main){
     const alive = x.mirrors.filter(m => !(m.probe && m.probe.dead));
     return {key: x.key, url: x.main.url, name: x.name, type: x.type, containerUrl: x.main.containerUrl || '',
@@ -1122,7 +1173,8 @@ function startDownload(x){
   downloads.delete(spec.key);
   downloads.set(spec.key, d);
   renderAll();
-  if (d.torrent){ startTorrent(d, d.url); return; }
+  if (d.torrent){ d.site ? startSiteTorrent(d) : startTorrent(d, d.url); return; }
+  if (d.site && siteById(d.site).kind === 'window'){ startSiteFile(d); return; }
   runDownload(d).catch(e => { d.state = 'failed'; d.log.push('error: ' + (e.message || e)); }).finally(() => {
     if (d.state === 'working') d.state = 'failed';
     d.status = d.state === 'done' ? 'saved' : d.state === 'cancelled' ? 'cancelled' : 'failed – tried ' + d.tried + ' way' + (d.tried === 1 ? '' : 's');
@@ -1295,7 +1347,7 @@ const LEVELS = {
 const KIND = {pdf: 'PDF', zip: 'file (zip-based)', ole: 'Office file', other: 'file'};
 
 function seedCell(g){
-  if (!g.hash || g.seeders === undefined) return '<span class="chk wait">checking…</span>';
+  if (g.seeders === undefined) return '<span class="chk wait">checking…</span>';
   if (g.seeders < 0) return '<span class="sub" title="No tracker answered">? seeders</span>';
   return `<b class="seeds${g.seeders ? '' : ' zero'}">${g.seeders.toLocaleString()}</b> <span class="sub">seeders</span>` +
     (g.leechers >= 0 ? `<div class="sub">${g.leechers.toLocaleString()} leechers</div>` : '');
@@ -1303,6 +1355,7 @@ function seedCell(g){
 function checkText(g){
   const m = g.main;
   if (!m) return '';
+  if (m.site) return '<span class="chk ok">✓ listed on ' + html(m.srcLabel) + '</span>';
   if (run && run.torrent){
     const tf = g.mirrors.find(x => x.type === 'torrent' && x.probe && x.probe.ok);
     if (tf) return '<span class="chk ok">✓ torrent file</span>' + (tf.files ? ' · ' + tf.files + ' file' + (tf.files === 1 ? '' : 's') : '');
@@ -1406,6 +1459,7 @@ function renderStatus(){
     const label = SOURCES[k].label + (k === 'brave' && braveKey() ? ' API' : '');
     const body = kind === 'engine' ? `${st.links} results · ${st.req} req`
       : kind === 'crawl' ? `${st.pages} pages · ${st.files.toLocaleString()} file links`
+      : kind === 'site' ? `${st.files.toLocaleString()} results · ${st.req} req`
       : `${st.files.toLocaleString()} files · ${st.req} req`;
     return `<span class="chip ${cls}"${tip}><b>${html(label)}</b> · ${body}${st.err ? ' · ' + st.err + ' errors' : ''}${st.state === 'limit' ? ' · blocked' : ''}</span>`;
   }).join('');
@@ -1443,8 +1497,9 @@ function startSearch(){
   for (const p of r.packs){
     for (const s of r.sources){
       if (ENGINES[s]) for (const q of engineQueries(r, p)) enqueue(r, 'engine', s, () => engineSearch(r, s, q, 1));
-      else if (API_STARTERS[s]) enqueue(r, 'api', s, () => API_STARTERS[s](r, p));
+      else if (API_STARTERS[s] && (!r.torrent || s === 'ia')) enqueue(r, 'api', s, () => API_STARTERS[s](r, p));
     }
+    for (const site of r.sites) enqueue(r, 'site', site.id, () => siteSearch(r, site, p));
   }
 }
 function stopSearch(){
@@ -1493,6 +1548,25 @@ $('braveKey').addEventListener('change', () => {
 $('braveKeyLink').addEventListener('click', e => { e.preventDefault(); invoke('open_url', {url: 'https://brave.com/search/api/'}).catch(() => {}); });
 
 listen('torrent-progress', ev => onTorrentProgress(ev.payload));
+listen('site-needs-you', ev => {
+  const s = siteById(ev.payload);
+  if (run && run.src[ev.payload] && s){
+    run.src[ev.payload].state = 'limit';
+    run.src[ev.payload].last = 'needs you: pass the check in the ' + s.label + ' window that opened (the search continues after it).';
+    renderStatus();
+  }
+});
+// Logins panel
+$('btnLogins').addEventListener('click', async () => {
+  const p = $('loginPanel');
+  p.hidden = !p.hidden;
+  if (!p.hidden){ await loadCreds(); renderLogins(); }
+});
+$('btnLoginsClose').addEventListener('click', () => { $('loginPanel').hidden = true; });
+$('loginList').addEventListener('click', e => {
+  const b = e.target.closest('[data-lact]');
+  if (b) loginAction(b);
+});
 function syncTorrentTick(){
   const on = $('optTorrent').checked;
   $('qType').disabled = on;
@@ -1535,5 +1609,6 @@ document.addEventListener('change', () => {
     document.title = info.name + ' ' + info.version;
   } catch {}
   getDlDir().catch(() => {});
+  loadCreds().catch(() => {});
   $('qName').focus();
 })();

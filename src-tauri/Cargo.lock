@@ -2235,7 +2235,7 @@ dependencies = [
 
 [[package]]
 name = "internet-file-searcher"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "encoding_rs",
  "keyring",

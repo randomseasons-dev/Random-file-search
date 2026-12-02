@@ -1542,7 +1542,7 @@ function renderRows(){
     <tr class="${g.key === r.newest ? 'new' : ''}">
       <td class="n">${i + 1}</td>
       <td class="lv">${r.torrent ? seedCell(g) + '<div class="sub">' : ''}<span class="lvl l${t}" title="${html(LEVELS[t][1])}">${t} · ${LEVELS[t][0]}</span>${r.torrent ? '</div>' : ''}</td>
-      <td class="name">${arrow}${link(m.url, g.name)}${label}${g.hosts > 1 ? `<div class="sub">found on ${g.hosts} sites</div>` : ''}</td>
+      <td class="name">${arrow}${link(m.url, g.name)}${label}${m.cat ? ' <span class="tag cat" title="Category on ' + html(m.srcLabel) + '">' + html(m.cat) + '</span>' : ''}${g.hosts > 1 ? `<div class="sub">found on ${g.hosts} sites</div>` : ''}</td>
       <td>${g.type ? '<span class="tag">' + html(g.type) + '</span>' : ''}</td>
       <td style="white-space:nowrap">${fmtSize(g.size)}</td>
       <td class="why"><span class="tag">${html(g.best.pack)}</span><div class="sub">${html(g.best.why)}</div><div class="sub">${checkText(g)}</div></td>

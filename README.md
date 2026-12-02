@@ -24,6 +24,7 @@ A Windows desktop app that hunts the internet for a file by name.
 - **Details (▾ on each result):** opens a panel under the row, read only when you open it.
   - Files: size, type, server date, the document's title / author / pages (PDF, Word, EPUB…), the files inside a .zip, and the description of the page where it was found.
   - Torrents: the list of files inside with their sizes, plus trackers, creation date and comment. A magnet's list is asked from peers (up to 45 s).
+- Login-site results show the site's category / genre as a small grey tag next to the name (it is never used for matching).
 - Russian and other non-UTF-8 pages (windows-1251…) are read in their own character set.
 - **Download (normal files)** tries many ways:
   - the direct link;

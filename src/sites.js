@@ -57,11 +57,13 @@ send({state:(!rows.length&&pw)?'login':'ok',rows:rows.slice(0,100),title:documen
 }catch(e){send({state:'error',note:String(e)})}}
 go();})();`;
 }
+// c.title: list of selectors tried in order (the first one that finds a link wins); c.cat: category / genre (shown, never matched)
 function tableExtract(c){
+  if (!Array.isArray(c.title)) c.title = [c.title];
   return `var C=${JSON.stringify(c)};var out=[];
-[].forEach.call(document.querySelectorAll(C.row),function(tr){var a=tr.querySelector(C.title);if(!a||!a.href)return;
-var d=C.dl?tr.querySelector(C.dl):null;var z=C.size?tr.querySelector(C.size):null;
-out.push({title:T(a),topic:a.href,dl:d?d.href:'',seed:N(T(C.seed?tr.querySelector(C.seed):null)),leech:N(T(C.leech?tr.querySelector(C.leech):null)),size:z?(z.getAttribute('data-ts_text')||T(z)):''});});
+[].forEach.call(document.querySelectorAll(C.row),function(tr){var a=null;for(var i=0;i<C.title.length&&!a;i++){var x=tr.querySelector(C.title[i]);if(x&&x.href&&T(x))a=x;}if(!a)return;
+var d=C.dl?tr.querySelector(C.dl):null;var z=C.size?tr.querySelector(C.size):null;var g=C.cat?tr.querySelector(C.cat):null;
+out.push({title:T(a),topic:a.href,dl:d?d.href:'',seed:N(T(C.seed?tr.querySelector(C.seed):null)),leech:N(T(C.leech?tr.querySelector(C.leech):null)),size:z?(z.getAttribute('data-ts_text')||T(z)):'',cat:g?(T(g)||g.getAttribute('alt')||g.getAttribute('title')||''):''});});
 return out;`;
 }
 
@@ -74,8 +76,9 @@ const LOGIN_SITES = [
     loginUrl: 'https://rutracker.org/forum/login.php', userSel: 'input[name=login_username]', passSel: 'input[name=login_password]',
     fields: ['Username', 'Password'],
     search: q => 'https://rutracker.org/forum/tracker.php?nm=' + cp1251(q),
-    script: () => pageScript(tableExtract({row: 'tr.hl-tr, #tor-tbl tr', title: 'a.tLink, a.ts-text', dl: 'a.tr-dl, a[href*="dl.php?t="]',
-      seed: 'b.seedmed, .seedmed', leech: '.leechmed', size: 'td.tor-size'})),
+    // the row has two links: the forum (genre) in td.f-name and the torrent title (a.tLink in td.t-title)
+    script: () => pageScript(tableExtract({row: 'tr.hl-tr, #tor-tbl tr', title: ['a.tLink', 'td.t-title a[href*="viewtopic"]'], cat: 'td.f-name a',
+      dl: 'a.tr-dl, a[href*="dl.php?t="]', seed: 'b.seedmed, .seedmed', leech: '.leechmed', size: 'td.tor-size'})),
   },
   {
     id: 'nnmclub', label: 'NNM-Club', group: 'torrent', kind: 'http', needsLogin: false,
@@ -93,11 +96,12 @@ const LOGIN_SITES = [
         const a = tr.querySelector('a.topictitle');
         if (!a) return null;
         const dl = tr.querySelector('a[href^="download.php"]');
+        const cat = tr.querySelector('a.gen[href*="f="]');
         const sz = [...tr.querySelectorAll('td')].find(td => /KB\/s/i.test(td.getAttribute('title') || ''));
         return {title: a.textContent.replace(/\s+/g, ' ').trim(), topic: new URL(a.getAttribute('href'), base).href,
                 dl: dl ? new URL(dl.getAttribute('href'), base).href : '',
                 seed: cellNum(tr.querySelector('td.seedmed')), leech: cellNum(tr.querySelector('td.leechmed')),
-                size: sz ? (sz.querySelector('u')?.textContent || sz.textContent) : ''};
+                size: sz ? (sz.querySelector('u')?.textContent || sz.textContent) : '', cat: cat ? cat.textContent.trim() : ''};
       }).filter(Boolean);
     },
     // the topic page shows the magnet link to everyone
@@ -138,7 +142,7 @@ const LOGIN_SITES = [
       let j; try { j = JSON.parse(res.body); } catch { throw new Error('bad answer from FileList'); }
       if (!Array.isArray(j)) throw new Error('FileList: ' + (j && j.error ? j.error : 'no results list'));
       return j.map(x => ({title: x.name, topic: 'https://filelist.io/details.php?id=' + x.id, dl: x.download_link,
-                          seed: x.seeders, leech: x.leechers, size: x.size}));
+                          seed: x.seeders, leech: x.leechers, size: x.size, cat: x.category || ''}));
     },
     async torrentSource(d){ if (!d.dl) throw new Error('no download link'); return d.dl; },
   },
@@ -160,7 +164,7 @@ dl:'https://www.torrentleech.org/download/'+x.fid+'/'+encodeURIComponent(x.filen
     loginUrl: 'https://iptorrents.com/login.php', userSel: 'input[name=username]', passSel: 'input[name=password]',
     fields: ['Username', 'Password'],
     search: q => 'https://iptorrents.com/t?q=' + enc(q) + '&qf=',
-    script: () => pageScript(tableExtract({row: '#torrents tr', title: 'a.hv, a[href^="/t/"]', dl: 'a[href*="download.php"]',
+    script: () => pageScript(tableExtract({row: '#torrents tr', title: ['a.hv', 'a[href^="/t/"]'], cat: 'td:first-child img', dl: 'a[href*="download.php"]',
       seed: 'td:nth-last-child(2)', leech: 'td:nth-last-child(1)', size: 'td:nth-last-child(4)'})),
   },
   {
@@ -271,7 +275,8 @@ function addSiteRow(r, s, row){
   const mi = {url: row.topic, src: s.id, srcLabel: s.label, container: s.label + ' listing', containerUrl: row.topic,
               size: parseSizeText(row.size), name, type, base: name, ctx: {link: name, title: '', path: '', near: ''},
               label: '', probe: null, probing: false, site: s.id, dl: row.dl || '',
-              seeders: Number.isFinite(row.seed) ? row.seed : null, leechers: Number.isFinite(row.leech) ? row.leech : null};
+              seeders: Number.isFinite(row.seed) ? row.seed : null, leechers: Number.isFinite(row.leech) ? row.leech : null,
+              cat: String(row.cat || '').replace(/\s+/g, ' ').trim().slice(0, 80)};
   if (!evalMirror(r, mi)){
     if (r.mode === 'strict') return;
     mi.forced = true; // the site's own search found it (titles are often in another language)

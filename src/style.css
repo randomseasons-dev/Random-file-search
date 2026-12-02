@@ -149,3 +149,4 @@ table.kv td{white-space:pre-wrap;word-break:break-word}
 .flist td{border:0;border-bottom:1px solid var(--line);padding:2px 8px;font-size:12px;background:none}
 .flist td.fp{word-break:break-all}
 .flist td.fs{white-space:nowrap;text-align:right;color:var(--muted);width:1%}
+.tag.cat{font-weight:500;color:var(--muted);background:none;border:1px solid var(--line)}

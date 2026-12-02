@@ -1386,6 +1386,140 @@ function dlCell(key){
 function link(url, text, cls = 'ext'){
   return url && /^https?:/.test(url) ? `<a class="${cls}" data-href="${html(url)}">${html(text)}</a>` : html(text);
 }
+/* ---------------- row details (the ▾ arrow) ---------------- */
+const openRows = new Set();      // group keys whose details are shown
+const details = new Map();       // group key -> {loading, tor, torErr, torWait, file, fileErr, all}
+const isTorrentGroup = g => !!(g.hash || g.type === 'torrent' || g.type === 'magnet');
+
+async function torrentSourceFor(g){
+  const m = g.main;
+  if (m && m.site){
+    const s = siteById(m.site);
+    const d = dlSpec(g);
+    if (s.torrentSource) return {source: await s.torrentSource(d), referer: null};
+    if (!d.dl) throw new Error('no .torrent link on that listing');
+    if (s.kind === 'window') return {source: await invoke('site_download', {site: s.id, url: d.dl, dir: null, title: s.label + ' – Internet File Searcher'}), referer: null};
+    return {source: d.dl, referer: null};
+  }
+  const d = dlSpec(g);
+  // a magnet asks peers for its file list: add the known + public trackers to find them faster
+  if (d.url && d.url.startsWith('magnet:')){
+    const have = new Set();
+    for (const t of d.url.matchAll(/[?&]tr=([^&]+)/g)){ try { have.add(decodeURIComponent(t[1])); } catch {} }
+    const more = [];
+    for (const t of [...(g.trackers || []), ...PUBLIC_TRACKERS]){ if (!have.has(t)){ have.add(t); more.push(t); } }
+    return {source: d.url + more.slice(0, 20).map(t => '&tr=' + enc(t)).join(''), referer: null, magnet: true};
+  }
+  return {source: d.url, referer: d.referer};
+}
+
+async function loadDetails(g){
+  const st = {loading: true, all: false};
+  details.set(g.key, st);
+  const m = g.main;
+  const site = m && m.site ? siteById(m.site) : null;
+  const jobs = [];
+  if (isTorrentGroup(g)){
+    jobs.push((async () => {
+      try {
+        const src = await torrentSourceFor(g);
+        if (!src.source) throw new Error('no torrent file or magnet link to read');
+        st.torWait = src.magnet ? 'asking peers for the file list (up to 45 s)…' : 'reading the torrent file…';
+        scheduleRender();
+        const t = await invoke('torrent_details', {source: src.source, referer: src.referer || null, timeoutSecs: 45});
+        if (!t.ok) throw new Error(t.note || 'not a torrent file');
+        st.tor = t;
+      } catch (e) { st.torErr = String(e.message || e); }
+    })());
+  }
+  // the file itself (normal files) and the page where it was found
+  const fileUrl = !isTorrentGroup(g) && m && !m.site && /^https?:/.test(m.url) ? m.url : null;
+  const page = site ? (site.kind === 'window' ? null : m.url) : (m && m.containerUrl) || null;
+  if (fileUrl || page){
+    jobs.push((async () => {
+      try { st.file = await invoke('file_details', {url: fileUrl, page, referer: (m && m.containerUrl) || null}); }
+      catch (e) { st.fileErr = String(e.message || e); }
+    })());
+  }
+  await Promise.all(jobs);
+  st.loading = false;
+  scheduleRender();
+}
+
+function kv(label, value){
+  if (value === undefined || value === null || value === '') return '';
+  return `<tr><th>${html(label)}</th><td>${html(value)}</td></tr>`;
+}
+function fileList(key, list, total, st){
+  if (!list || !list.length) return '';
+  const max = st.all ? list.length : 200;
+  const rows = list.slice(0, max).map(f => `<tr><td class="fp">${html(f.path)}</td><td class="fs">${fmtSize(f.size)}</td></tr>`).join('');
+  const more = list.length > max ? `<button class="small" data-act="expall" data-key="${html(key)}">Show all ${list.length.toLocaleString()}</button>` : '';
+  const cut = total > list.length ? `<div class="sub">${(total - list.length).toLocaleString()} more not listed</div>` : '';
+  return `<div class="flist" data-key="${html(key)}"><table>${rows}</table></div>${more}${cut}`;
+}
+function detailsHtml(g){
+  let st = details.get(g.key);
+  if (!st){ loadDetails(g); st = details.get(g.key); }
+  const out = [];
+  const m = g.main;
+  const tor = isTorrentGroup(g);
+  // torrent part
+  if (tor){
+    const t = st.tor;
+    if (t){
+      const dt = t.created ? new Date(t.created * 1000).toISOString().slice(0, 16).replace('T', ' ') : '';
+      const trs = t.trackers.length ? t.trackers.slice(0, 6).join('\n') + (t.trackers.length > 6 ? '\n+ ' + (t.trackers.length - 6) + ' more' : '') : '';
+      out.push(`<div class="dsec"><h4>Inside the torrent: ${t.file_count.toLocaleString()} file${t.file_count === 1 ? '' : 's'}, ${fmtSize(t.size)}</h4>` +
+        fileList(g.key, t.files, t.file_count, st) +
+        '<table class="kv">' +
+        kv('Name', t.name) + kv('Info-hash', t.info_hash) +
+        kv('Seeders', g.seeders >= 0 ? g.seeders.toLocaleString() + (g.leechers >= 0 ? ' (' + g.leechers.toLocaleString() + ' leechers)' : '') : '') +
+        kv('Pieces', t.pieces ? t.pieces.toLocaleString() + ' × ' + fmtSize(t.piece_len) : '') +
+        kv('Private', t.private ? "yes (only works with that site's tracker)" : '') +
+        kv('Created', dt) + kv('Created by', t.created_by) + kv('Comment', t.comment) + kv('Source', t.source) +
+        kv('Trackers', trs) + kv('Web seeds', t.web_seeds.slice(0, 3).join('\n')) +
+        '</table></div>');
+    } else if (st.torErr){
+      out.push(`<div class="dsec"><h4>Inside the torrent</h4><div class="chk bad">✗ ${html(st.torErr)}</div></div>`);
+    } else {
+      out.push(`<div class="dsec"><h4>Inside the torrent</h4><div class="chk wait"><span class="spin"></span>${html(st.torWait || 'loading…')}</div></div>`);
+    }
+  }
+  // file part
+  const f = st.file;
+  if (f && !tor){
+    const p = m.probe || {};
+    const rows = kv('Size', f.size ? fmtSize(f.size) + ' (' + f.size.toLocaleString() + ' bytes)' : '') +
+      kv('Type', f.content_type) + kv('Name on the server', f.file_name && f.file_name !== g.name ? f.file_name : '') +
+      kv('Last changed', f.last_modified) + kv('Server', f.server) +
+      kv('Real address', f.final_url && f.final_url !== m.url ? f.final_url : '') +
+      kv('Title', !f.props.some(x => x[0] === 'Title') ? p.title : '') +
+      f.props.map(([k, v]) => kv(k, v)).join('') +
+      (f.ok || !f.note ? '' : kv('File check', f.note));
+    out.push(`<div class="dsec"><h4>File</h4><table class="kv">${rows}</table>` +
+      (f.entries.length ? `<h4>Inside the archive: ${f.entry_count.toLocaleString()} entr${f.entry_count === 1 ? 'y' : 'ies'}</h4>` + fileList(g.key, f.entries, f.entry_count, st) : '') + '</div>');
+  } else if (st.fileErr && !tor){
+    out.push(`<div class="dsec"><h4>File</h4><div class="chk bad">✗ ${html(st.fileErr)}</div></div>`);
+  }
+  if (f && (f.page_title || f.page_desc || f.page_note || (tor && f.props.length))){
+    out.push('<div class="dsec"><h4>Description</h4><table class="kv">' + kv('Page', f.page_title) + kv('About', f.page_desc) + kv('Page check', f.page_note) +
+      (tor ? f.props.map(([k, v]) => kv(k, v)).join('') : '') + '</table></div>');
+  } else if (st.loading && !tor){
+    out.push('<div class="dsec"><div class="chk wait"><span class="spin"></span>reading the file and its page…</div></div>');
+  }
+  // where it was found
+  const ms = g.mirrors.filter(x => !(x.probe && x.probe.dead)).slice(0, 12);
+  out.push('<div class="dsec"><h4>Found on</h4><table class="kv">' + ms.map(x => {
+    const u = x.type === 'magnet' ? x.containerUrl : x.url;
+    return `<tr><th>${html(x.srcLabel)}</th><td>${link(u, hostOf(u) || u || 'magnet link')}` +
+      (x.containerUrl && x.type !== 'magnet' ? ' · on ' + link(x.containerUrl, x.container || hostOf(x.containerUrl)) : x.container ? ' · ' + html(x.container) : '') +
+      (x.ctx && x.ctx.link ? `<div class="sub">link text: “${html(x.ctx.link.slice(0, 200))}”</div>` : '') + '</td></tr>';
+  }).join('') +
+    (g.mirrors.length > ms.length ? `<tr><th></th><td class="sub">+ ${g.mirrors.length - ms.length} more</td></tr>` : '') + '</table></div>');
+  return out.join('');
+}
+
 function renderRows(){
   const r = run;
   const tb = $('rows');
@@ -1397,22 +1531,26 @@ function renderRows(){
     tb.innerHTML = '<tr><td colspan="8" class="empty">' + msg + '</td></tr>';
     return;
   }
+  const scrolls = new Map([...tb.querySelectorAll('.flist')].map(el => [el.dataset.key, el.scrollTop]));
   tb.innerHTML = view.map((g, i) => {
     const t = g.best.tier;
     const m = g.main;
     const label = m.label ? ' <span class="tag">' + html(m.label) + '</span>' : '';
+    const open = openRows.has(g.key);
+    const arrow = `<button class="exp${open ? ' open' : ''}" data-act="exp" data-key="${html(g.key)}" title="${open ? 'Hide details' : 'Show details'}">▾</button>`;
     return `
     <tr class="${g.key === r.newest ? 'new' : ''}">
       <td class="n">${i + 1}</td>
       <td class="lv">${r.torrent ? seedCell(g) + '<div class="sub">' : ''}<span class="lvl l${t}" title="${html(LEVELS[t][1])}">${t} · ${LEVELS[t][0]}</span>${r.torrent ? '</div>' : ''}</td>
-      <td class="name">${link(m.url, g.name)}${label}${g.hosts > 1 ? `<div class="sub">found on ${g.hosts} sites</div>` : ''}</td>
+      <td class="name">${arrow}${link(m.url, g.name)}${label}${g.hosts > 1 ? `<div class="sub">found on ${g.hosts} sites</div>` : ''}</td>
       <td>${g.type ? '<span class="tag">' + html(g.type) + '</span>' : ''}</td>
       <td style="white-space:nowrap">${fmtSize(g.size)}</td>
       <td class="why"><span class="tag">${html(g.best.pack)}</span><div class="sub">${html(g.best.why)}</div><div class="sub">${checkText(g)}</div></td>
       <td class="src">${html(m.srcLabel)}<br>${link(m.containerUrl, m.container || '')}</td>
       <td class="dl">${dlCell(g.key)}</td>
-    </tr>`;
+    </tr>${open ? `<tr class="detrow"><td colspan="8">${detailsHtml(g)}</td></tr>` : ''}`;
   }).join('');
+  for (const el of tb.querySelectorAll('.flist')) if (scrolls.has(el.dataset.key)) el.scrollTop = scrolls.get(el.dataset.key);
 }
 function renderPages(){
   const r = run;
@@ -1486,6 +1624,7 @@ function startSearch(){
   const r = newRun();
   if (!r.sources.length){ $('status').textContent = 'Tick at least one source.'; return; }
   if (!r.matchers[r.mode].length){ $('status').textContent = 'The file name needs at least one letter or number.'; return; }
+  openRows.clear(); details.clear();
   run = r;
   $('btnSearch').disabled = true;
   $('btnStop').disabled = false;
@@ -1523,6 +1662,15 @@ document.addEventListener('click', e => {
   if (!b) return;
   const key = b.dataset.key;
   if (b.dataset.act === 'cancel') return cancelDownload(key);
+  if (b.dataset.act === 'exp'){
+    if (openRows.has(key)) openRows.delete(key); else openRows.add(key);
+    return renderRows();
+  }
+  if (b.dataset.act === 'expall'){
+    const st = details.get(key);
+    if (st){ st.all = true; renderRows(); }
+    return;
+  }
   if (b.dataset.act === 'dl'){
     const x = run?.groups.get(key) || downloads.get(key);
     if (x) startDownload(x);

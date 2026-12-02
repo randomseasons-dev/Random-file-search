@@ -132,3 +132,20 @@ b.seeds.zero{color:var(--bad)}
 .lrow input{padding:5px 8px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--text);font-size:13px;width:210px;max-width:100%}
 .lstatus.ok{color:var(--good)} .lstatus.bad{color:var(--bad)}
 a.small-link{font-size:12px;font-weight:400}
+/* row details (1.5) */
+button.exp{background:none;border:1px solid var(--line);color:var(--muted);width:22px;height:22px;padding:0;margin-right:6px;border-radius:5px;font-size:12px;line-height:20px;cursor:pointer;vertical-align:1px;transition:transform .15s}
+button.exp:hover{color:var(--accent);border-color:var(--accent)}
+button.exp.open{transform:rotate(180deg);color:var(--accent);border-color:var(--accent)}
+tr.detrow > td{background:var(--chip);padding:10px 14px 12px 44px}
+.dsec{margin:0 0 10px}
+.dsec:last-child{margin-bottom:0}
+.dsec h4{margin:0 0 5px;font-size:13px;font-weight:650}
+table.kv{border-collapse:collapse;width:auto;max-width:100%}
+table.kv th,table.kv td{border:0;padding:2px 12px 2px 0;vertical-align:top;font-size:12.5px;background:none}
+table.kv th{color:var(--muted);font-weight:500;text-align:left;white-space:nowrap}
+table.kv td{white-space:pre-wrap;word-break:break-word}
+.flist{max-height:300px;overflow:auto;border:1px solid var(--line);border-radius:6px;background:var(--panel);margin:2px 0 6px}
+.flist table{border-collapse:collapse;width:100%}
+.flist td{border:0;border-bottom:1px solid var(--line);padding:2px 8px;font-size:12px;background:none}
+.flist td.fp{word-break:break-all}
+.flist td.fs{white-space:nowrap;text-align:right;color:var(--muted);width:1%}

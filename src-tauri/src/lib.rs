@@ -9,6 +9,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::io::AsyncWriteExt;
 
 mod creds;
+mod details;
 mod sites;
 mod torrent;
 
@@ -1041,6 +1042,8 @@ pub fn run() {
             cancel_run,
             probe_file,
             torrent::torrent_info,
+            torrent::torrent_details,
+            details::file_details,
             torrent::torrent_scrape,
             torrent::torrent_start,
             torrent::torrent_cancel,

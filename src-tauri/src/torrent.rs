@@ -546,3 +546,112 @@ pub fn torrent_cancel(jobs: State<'_, TorrentJobs>, job: String) {
         j.cancel = true;
     }
 }
+
+/* ---------------- details: the file list inside a torrent ---------------- */
+
+#[derive(Serialize, Default)]
+pub struct TorFile {
+    path: String,
+    size: u64,
+}
+
+#[derive(Serialize, Default)]
+pub struct TorrentDetails {
+    ok: bool,
+    note: String,
+    info_hash: String,
+    name: String,
+    size: u64,
+    file_count: usize,
+    /// at most MAX_LIST entries, biggest first is NOT applied: torrent order
+    files: Vec<TorFile>,
+    piece_len: u64,
+    pieces: u64,
+    private: bool,
+    created_by: String,
+    created: i64,
+    comment: String,
+    source: String,
+    trackers: Vec<String>,
+    web_seeds: Vec<String>,
+}
+
+const MAX_LIST: usize = 3000;
+
+fn path_of(f: &B) -> String {
+    let p = f.get("path.utf-8").or_else(|| f.get("path"));
+    match p {
+        Some(B::List(parts)) => parts.iter().filter_map(|x| x.text()).collect::<Vec<_>>().join("/"),
+        _ => String::new(),
+    }
+}
+
+fn read_details(bytes: &[u8]) -> TorrentDetails {
+    let m = read_meta(bytes);
+    let mut out = TorrentDetails { ok: m.ok, note: m.note, info_hash: m.info_hash, name: m.name, size: m.size, file_count: m.files, trackers: m.trackers, ..Default::default() };
+    if !out.ok {
+        return out;
+    }
+    let mut span = None;
+    let mut i = 0;
+    let Some(root) = bparse(bytes, &mut i, 0, &mut span) else { return out };
+    let Some(info) = root.get("info") else { return out };
+    if let Some(B::List(files)) = info.get("files") {
+        for f in files.iter() {
+            if out.files.len() >= MAX_LIST {
+                break;
+            }
+            let p = path_of(f);
+            // BEP 47 padding files are not real content
+            if p.contains(".____padding_file") || matches!(f.get("attr").and_then(|a| a.text()), Some(a) if a.contains('p')) {
+                continue;
+            }
+            out.files.push(TorFile { path: p, size: f.get("length").and_then(|l| l.int()).unwrap_or(0).max(0) as u64 });
+        }
+    } else {
+        out.files.push(TorFile { path: out.name.clone(), size: out.size });
+    }
+    out.piece_len = info.get("piece length").and_then(|v| v.int()).unwrap_or(0).max(0) as u64;
+    if let Some(B::Str(p)) = info.get("pieces") {
+        out.pieces = (p.len() / 20) as u64;
+    }
+    out.private = info.get("private").and_then(|v| v.int()) == Some(1);
+    out.source = info.get("source").and_then(|v| v.text()).unwrap_or_default();
+    out.created_by = root.get("created by").and_then(|v| v.text()).unwrap_or_default();
+    out.created = root.get("creation date").and_then(|v| v.int()).unwrap_or(0);
+    out.comment = root.get("comment.utf-8").or_else(|| root.get("comment")).and_then(|v| v.text()).unwrap_or_default();
+    match root.get("url-list") {
+        Some(B::List(l)) => out.web_seeds = l.iter().filter_map(|x| x.text()).collect(),
+        Some(b) => out.web_seeds = b.text().into_iter().filter(|s| !s.is_empty()).collect(),
+        None => {}
+    }
+    out
+}
+
+/// Everything inside a torrent: a .torrent URL, a saved .torrent file, or a magnet link
+/// (its file list is asked from peers / DHT, up to `timeout_secs`).
+#[tauri::command]
+pub async fn torrent_details(
+    app: AppHandle,
+    http: State<'_, Http>,
+    source: String,
+    referer: Option<String>,
+    timeout_secs: Option<u64>,
+) -> Result<TorrentDetails, String> {
+    let bytes: Vec<u8> = if source.starts_with("magnet:") {
+        let session = engine(&app).await?;
+        let opts = AddTorrentOptions { list_only: true, ..Default::default() };
+        let secs = timeout_secs.unwrap_or(45).clamp(5, 240);
+        match tokio::time::timeout(Duration::from_secs(secs), session.add_torrent(AddTorrent::from_url(source.clone()), Some(opts))).await {
+            Err(_) => return Err(format!("no peers sent the file list within {secs} s (too few seeders)")),
+            Ok(Err(e)) => return Err(e.to_string()),
+            Ok(Ok(librqbit::AddTorrentResponse::ListOnly(l))) => l.torrent_bytes.to_vec(),
+            Ok(Ok(_)) => return Err("could not read the file list".into()),
+        }
+    } else if std::path::Path::new(&source).is_file() {
+        std::fs::read(&source).map_err(|e| e.to_string())?
+    } else {
+        fetch_torrent(&http.0, &source, &referer).await?
+    };
+    Ok(read_details(&bytes))
+}

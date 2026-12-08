@@ -1163,16 +1163,19 @@ function dlSpec(x){
   }
   return {key: x.key, url: x.url, name: x.name, type: x.type, containerUrl: x.containerUrl, others: x.others || []};
 }
-function startDownload(x){
+// pick (torrents only): {files: [file numbers], size, source: the saved .torrent} = download just those files
+function startDownload(x, pick){
   const spec = dlSpec(x);
   let d = downloads.get(spec.key);
   if (d && d.state === 'working') return;
-  if (d && d.state === 'done'){ invoke('open_path', {path: d.path}).catch(() => {}); return; }
+  if (d && d.state === 'done' && !pick){ invoke('open_path', {path: d.path}).catch(() => {}); return; }
   d = {...spec, id: 'dl' + (++dlSeq) + '_' + Date.now(), state: 'working', got: 0, total: 0, tried: 0,
        method: '', status: 'starting…', log: [], path: '', cancel: false};
+  if (pick){ d.onlyFiles = pick.files; d.size = pick.size; d.pickNote = pick.files ? pick.files.length + ' of ' + pick.of + ' files' : ''; }
   downloads.delete(spec.key);
   downloads.set(spec.key, d);
   renderAll();
+  if (d.torrent && pick && pick.source){ startTorrent(d, pick.source); return; }
   if (d.torrent){ d.site ? startSiteTorrent(d) : startTorrent(d, d.url); return; }
   if (d.site && siteById(d.site).kind === 'window'){ startSiteFile(d); return; }
   runDownload(d).catch(e => { d.state = 'failed'; d.log.push('error: ' + (e.message || e)); }).finally(() => {
@@ -1285,7 +1288,8 @@ async function startTorrent(d, source){
   d.got = 0; d.total = d.size || 0;
   renderAll();
   try {
-    await invoke('torrent_start', {job: d.id, source, referer: source === d.url ? d.referer : null, dir: await getDlDir(), name: d.name});
+    await invoke('torrent_start', {job: d.id, source, referer: source === d.url ? d.referer : null, dir: await getDlDir(), name: d.name,
+                                   onlyFiles: d.onlyFiles || null});
   } catch (e) {
     d.state = 'failed'; d.status = 'failed – ' + (e.message || e); renderAll();
   }
@@ -1303,7 +1307,7 @@ function onTorrentProgress(p){
     d.status = 'downloading · ' + p.speed_mbps.toFixed(2) + ' MB/s · ' + p.peers + ' peer' + (p.peers === 1 ? '' : 's');
   } else if (p.phase === 'done'){
     d.state = 'done'; d.path = p.path; d.got = d.total;
-    d.log.push('✓ ' + d.method + ' – saved ' + fmtSize(d.total) + ' (sharing stopped)');
+    d.log.push('✓ ' + d.method + ' – saved ' + fmtSize(d.total) + (d.pickNote ? ' (' + d.pickNote + ')' : '') + ' (sharing stopped)');
     d.status = 'saved';
   } else if (p.phase === 'cancelled'){
     d.state = 'cancelled'; d.status = 'cancelled – the part already downloaded is kept';
@@ -1372,16 +1376,17 @@ function checkText(g){
   }
   return '<span class="chk bad">✗ ' + html(m.probe.note || 'could not check') + '</span>';
 }
-function dlCell(key){
+function dlCell(key, tor){
   const d = downloads.get(key);
   const k = html(key);
-  if (!d) return `<button class="dlbtn" data-act="dl" data-key="${k}">Download</button>`;
+  const more = tor ? `<button class="dlmore" data-act="pick" data-key="${k}" title="Choose files… (download only some of the files in this torrent)">▾</button>` : '';
+  if (!d) return `<span class="dlgrp"><button class="dlbtn" data-act="dl" data-key="${k}" title="${tor ? 'Download the whole torrent' : 'Download'}">Download</button>${more}</span>`;
   if (d.state === 'working'){
     const pct = d.total ? Math.floor(d.got * 100 / d.total) + '%' : d.got ? fmtSize(d.got) : '…';
     return `<button class="dlbtn working" disabled>${pct}</button><button class="x" data-act="cancel" data-key="${k}" title="Cancel">✕</button><div class="dlinfo">${html(d.status)}</div>`;
   }
-  if (d.state === 'done') return `<button class="dlbtn done" data-act="dl" data-key="${k}" title="${html(d.path)}">Open</button><div class="dlinfo">via ${html(d.method)}</div>`;
-  return `<button class="dlbtn failed" data-act="dl" data-key="${k}" title="${html(d.log.join('\n'))}">Retry</button><div class="dlinfo">${html(d.status)}</div>`;
+  if (d.state === 'done') return `<span class="dlgrp"><button class="dlbtn done" data-act="dl" data-key="${k}" title="${html(d.path)}">Open</button>${more}</span><div class="dlinfo">via ${html(d.method)}${d.pickNote ? ' · ' + html(d.pickNote) : ''}</div>`;
+  return `<span class="dlgrp"><button class="dlbtn failed" data-act="dl" data-key="${k}" title="${html(d.log.join('\n'))}">Retry</button>${more}</span><div class="dlinfo">${html(d.status)}</div>`;
 }
 function link(url, text, cls = 'ext'){
   return url && /^https?:/.test(url) ? `<a class="${cls}" data-href="${html(url)}">${html(text)}</a>` : html(text);
@@ -1450,6 +1455,37 @@ function kv(label, value){
   if (value === undefined || value === null || value === '') return '';
   return `<tr><th>${html(label)}</th><td>${html(value)}</td></tr>`;
 }
+// The torrent's files with tick boxes: folder rows tick all files under them; picked files are downloaded alone.
+function pickList(key, t, st){
+  const list = t.files;
+  if (!st.pick) st.pick = new Set(list.map(f => f.index));
+  const max = st.all ? list.length : 200;
+  const rows = [];
+  let lastDir = null;
+  for (const f of list.slice(0, max)){
+    const cut = f.path.lastIndexOf('/');
+    const dir = cut > 0 ? f.path.slice(0, cut) : '';
+    if (dir && dir !== lastDir){
+      const inDir = list.filter(x => x.path.startsWith(dir + '/'));
+      const on = inDir.filter(x => st.pick.has(x.index)).length;
+      rows.push(`<tr class="dir"><td class="ck"><input type="checkbox" class="pick" data-key="${html(key)}" data-dir="${html(dir)}"${on === inDir.length ? ' checked' : ''}${on && on < inDir.length ? ' data-mixed="1"' : ''}></td>` +
+        `<td class="fp">📁 ${html(dir)}</td><td class="fs">${fmtSize(inDir.reduce((a, x) => a + x.size, 0))}</td></tr>`);
+    }
+    lastDir = dir;
+    rows.push(`<tr><td class="ck"><input type="checkbox" class="pick" data-key="${html(key)}" data-idx="${f.index}"${st.pick.has(f.index) ? ' checked' : ''}></td>` +
+      `<td class="fp${dir ? ' in' : ''}">${html(cut > 0 ? f.path.slice(cut + 1) : f.path)}</td><td class="fs">${fmtSize(f.size)}</td></tr>`);
+  }
+  const sel = list.filter(f => st.pick.has(f.index));
+  const selSize = sel.reduce((a, f) => a + f.size, 0);
+  const more = list.length > max ? `<button class="small" data-act="expall" data-key="${html(key)}">Show all ${list.length.toLocaleString()}</button>` : '';
+  const cutNote = t.file_count > list.length ? `<div class="sub">${(t.file_count - list.length).toLocaleString()} more files not listed (only the listed ones can be picked)</div>` : '';
+  const bar = `<div class="pickbar"><button class="small" data-act="pickall" data-key="${html(key)}">All</button>` +
+    `<button class="small" data-act="picknone" data-key="${html(key)}">None</button>` +
+    `<span class="sub">selected: <b>${sel.length.toLocaleString()}</b> of ${list.length.toLocaleString()} files, <b>${fmtSize(selSize)}</b></span>` +
+    `<button class="dlbtn" data-act="dlpick" data-key="${html(key)}"${sel.length ? '' : ' disabled'}>${sel.length === list.length ? 'Download all' : 'Download selected'}</button></div>`;
+  return `${bar}<div class="flist${st.focus ? ' focus' : ''}" data-key="${html(key)}"><table>${rows.join('')}</table></div>${more}${cutNote}`;
+}
+
 function fileList(key, list, total, st){
   if (!list || !list.length) return '';
   const max = st.all ? list.length : 200;
@@ -1471,7 +1507,7 @@ function detailsHtml(g){
       const dt = t.created ? new Date(t.created * 1000).toISOString().slice(0, 16).replace('T', ' ') : '';
       const trs = t.trackers.length ? t.trackers.slice(0, 6).join('\n') + (t.trackers.length > 6 ? '\n+ ' + (t.trackers.length - 6) + ' more' : '') : '';
       out.push(`<div class="dsec"><h4>Inside the torrent: ${t.file_count.toLocaleString()} file${t.file_count === 1 ? '' : 's'}, ${fmtSize(t.size)}</h4>` +
-        fileList(g.key, t.files, t.file_count, st) +
+        pickList(g.key, t, st) +
         '<table class="kv">' +
         kv('Name', t.name) + kv('Info-hash', t.info_hash) +
         kv('Seeders', g.seeders >= 0 ? g.seeders.toLocaleString() + (g.leechers >= 0 ? ' (' + g.leechers.toLocaleString() + ' leechers)' : '') : '') +
@@ -1547,10 +1583,11 @@ function renderRows(){
       <td style="white-space:nowrap">${fmtSize(g.size)}</td>
       <td class="why"><span class="tag">${html(g.best.pack)}</span><div class="sub">${html(g.best.why)}</div><div class="sub">${checkText(g)}</div></td>
       <td class="src">${html(m.srcLabel)}<br>${link(m.containerUrl, m.container || '')}</td>
-      <td class="dl">${dlCell(g.key)}</td>
+      <td class="dl">${dlCell(g.key, isTorrentGroup(g))}</td>
     </tr>${open ? `<tr class="detrow"><td colspan="8">${detailsHtml(g)}</td></tr>` : ''}`;
   }).join('');
   for (const el of tb.querySelectorAll('.flist')) if (scrolls.has(el.dataset.key)) el.scrollTop = scrolls.get(el.dataset.key);
+  for (const el of tb.querySelectorAll('input.pick[data-mixed]')) el.indeterminate = true;
 }
 function renderPages(){
   const r = run;
@@ -1666,6 +1703,32 @@ document.addEventListener('click', e => {
     if (openRows.has(key)) openRows.delete(key); else openRows.add(key);
     return renderRows();
   }
+  if (b.dataset.act === 'pick'){
+    // open the details with the file list; Download selected is there
+    openRows.add(key);
+    renderRows();
+    const st0 = details.get(key);
+    if (st0){ st0.focus = true; renderRows(); }
+    const row = [...document.querySelectorAll('.flist')].find(el => el.dataset.key === key)
+             || [...document.querySelectorAll('button.exp')].find(el => el.dataset.key === key);
+    if (row) row.scrollIntoView({block: 'nearest', behavior: 'smooth'});
+    return;
+  }
+  if (b.dataset.act === 'pickall' || b.dataset.act === 'picknone'){
+    const st = details.get(key);
+    if (st && st.tor){ st.pick = new Set(b.dataset.act === 'pickall' ? st.tor.files.map(f => f.index) : []); renderRows(); }
+    return;
+  }
+  if (b.dataset.act === 'dlpick'){
+    const st = details.get(key), g = run?.groups.get(key);
+    if (!st || !st.tor || !g) return;
+    const t = st.tor;
+    const sel = t.files.filter(f => st.pick.has(f.index));
+    if (!sel.length) return;
+    const all = sel.length === t.files.length && t.file_count === t.files.length;
+    startDownload(g, {files: all ? null : sel.map(f => f.index), size: sel.reduce((a, f) => a + f.size, 0), of: t.file_count, source: t.file || null});
+    return;
+  }
   if (b.dataset.act === 'expall'){
     const st = details.get(key);
     if (st){ st.all = true; renderRows(); }
@@ -1675,6 +1738,20 @@ document.addEventListener('click', e => {
     const x = run?.groups.get(key) || downloads.get(key);
     if (x) startDownload(x);
   }
+});
+// tick boxes in a torrent's file list
+document.addEventListener('change', e => {
+  const c = e.target.closest('input.pick');
+  if (!c) return;
+  const st = details.get(c.dataset.key);
+  if (!st || !st.tor || !st.pick) return;
+  if (c.dataset.dir !== undefined){
+    for (const f of st.tor.files) if (f.path.startsWith(c.dataset.dir + '/')){ if (c.checked) st.pick.add(f.index); else st.pick.delete(f.index); }
+  } else {
+    const i = +c.dataset.idx;
+    if (c.checked) st.pick.add(i); else st.pick.delete(i);
+  }
+  renderRows();
 });
 $('btnSearch').addEventListener('click', startSearch);
 $('btnStop').addEventListener('click', stopSearch);

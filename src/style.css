@@ -150,3 +150,16 @@ table.kv td{white-space:pre-wrap;word-break:break-word}
 .flist td.fp{word-break:break-all}
 .flist td.fs{white-space:nowrap;text-align:right;color:var(--muted);width:1%}
 .tag.cat{font-weight:500;color:var(--muted);background:none;border:1px solid var(--line)}
+/* choose files in a torrent (1.7) */
+.dlgrp{display:inline-flex;white-space:nowrap}
+.dlgrp .dlbtn{border-top-right-radius:0;border-bottom-right-radius:0}
+.dlgrp .dlbtn:only-child{border-radius:6px}
+button.dlmore{padding:0 8px;border-top-left-radius:0;border-bottom-left-radius:0;border-left:1px solid rgba(255,255,255,.35);background:var(--accent);color:#fff;font-size:12px;cursor:pointer}
+button.dlmore:hover{background:var(--accent-2)}
+.pickbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:2px 0 6px}
+.pickbar .dlbtn{margin-left:auto}
+.pickbar .dlbtn[disabled]{opacity:.5;cursor:default}
+.flist.focus{border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 25%,transparent)}
+.flist td.ck{width:1%;padding-right:0}
+.flist tr.dir td{font-weight:600}
+.flist td.fp.in{padding-left:26px}

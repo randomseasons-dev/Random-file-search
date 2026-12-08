@@ -425,14 +425,16 @@ pub async fn torrent_start(
     referer: Option<String>,
     dir: String,
     name: Option<String>,
+    only_files: Option<Vec<usize>>,
 ) -> Result<(), String> {
     jobs.0.lock().unwrap().insert(job.clone(), Job::default());
+    let only_files = only_files.filter(|v| !v.is_empty());
     let client = http.0.clone();
     let app2 = app.clone();
     tauri::async_runtime::spawn(async move {
         let mut p = TProgress { job: job.clone(), phase: "metadata".into(), name: name.clone().unwrap_or_default(), ..Default::default() };
         emit(&app2, &p);
-        if let Err(e) = run_torrent(&app2, &client, &job, &source, &referer, &dir, &mut p).await {
+        if let Err(e) = run_torrent(&app2, &client, &job, &source, &referer, &dir, only_files, &mut p).await {
             p.phase = if cancelled(&app2, &job) { "cancelled".into() } else { "failed".into() };
             p.error = e;
             emit(&app2, &p);
@@ -449,6 +451,7 @@ async fn run_torrent(
     source: &str,
     referer: &Option<String>,
     dir: &str,
+    only_files: Option<Vec<usize>>,
     p: &mut TProgress,
 ) -> Result<(), String> {
     let session = engine(app).await?;
@@ -479,9 +482,11 @@ async fn run_torrent(
         return Err("cancelled".into());
     }
     emit(app, p);
+    let picked = only_files.clone();
     let opts = AddTorrentOptions {
         overwrite: true,
         output_folder: Some(out_dir.to_string_lossy().into_owned()),
+        only_files,
         ..Default::default()
     };
     // Getting a magnet's file list from peers can take a while; Cancel stops the wait.
@@ -510,7 +515,12 @@ async fn run_torrent(
     let files: Vec<String> = handle
         .with_metadata(|m| m.file_infos.iter().map(|f| f.relative_filename.to_string_lossy().into_owned()).collect())
         .unwrap_or_default();
-    p.path = if files.len() == 1 { out_dir.join(&files[0]).to_string_lossy().into_owned() } else { out_dir.to_string_lossy().into_owned() };
+    // the files being downloaded: all, or the ones picked
+    let wanted: Vec<&String> = match &picked {
+        Some(ix) => ix.iter().filter_map(|&i| files.get(i)).collect(),
+        None => files.iter().collect(),
+    };
+    p.path = if wanted.len() == 1 { out_dir.join(wanted[0]).to_string_lossy().into_owned() } else { out_dir.to_string_lossy().into_owned() };
     p.phase = "downloading".into();
     loop {
         if cancelled(app, job) {
@@ -551,6 +561,8 @@ pub fn torrent_cancel(jobs: State<'_, TorrentJobs>, job: String) {
 
 #[derive(Serialize, Default)]
 pub struct TorFile {
+    /// the file's number in the torrent (padding files are skipped in the list, not in the numbering)
+    index: usize,
     path: String,
     size: u64,
 }
@@ -574,6 +586,8 @@ pub struct TorrentDetails {
     source: String,
     trackers: Vec<String>,
     web_seeds: Vec<String>,
+    /// the torrent saved on disk, so a download can start from it without asking peers again
+    file: String,
 }
 
 const MAX_LIST: usize = 3000;
@@ -597,7 +611,7 @@ fn read_details(bytes: &[u8]) -> TorrentDetails {
     let Some(root) = bparse(bytes, &mut i, 0, &mut span) else { return out };
     let Some(info) = root.get("info") else { return out };
     if let Some(B::List(files)) = info.get("files") {
-        for f in files.iter() {
+        for (index, f) in files.iter().enumerate() {
             if out.files.len() >= MAX_LIST {
                 break;
             }
@@ -606,10 +620,10 @@ fn read_details(bytes: &[u8]) -> TorrentDetails {
             if p.contains(".____padding_file") || matches!(f.get("attr").and_then(|a| a.text()), Some(a) if a.contains('p')) {
                 continue;
             }
-            out.files.push(TorFile { path: p, size: f.get("length").and_then(|l| l.int()).unwrap_or(0).max(0) as u64 });
+            out.files.push(TorFile { index, path: p, size: f.get("length").and_then(|l| l.int()).unwrap_or(0).max(0) as u64 });
         }
     } else {
-        out.files.push(TorFile { path: out.name.clone(), size: out.size });
+        out.files.push(TorFile { index: 0, path: out.name.clone(), size: out.size });
     }
     out.piece_len = info.get("piece length").and_then(|v| v.int()).unwrap_or(0).max(0) as u64;
     if let Some(B::Str(p)) = info.get("pieces") {
@@ -653,5 +667,13 @@ pub async fn torrent_details(
     } else {
         fetch_torrent(&http.0, &source, &referer).await?
     };
-    Ok(read_details(&bytes))
+    let mut d = read_details(&bytes);
+    if d.ok {
+        let dir = std::env::temp_dir().join("InternetFileSearcher-torrents");
+        let path = dir.join(format!("{}.torrent", d.info_hash));
+        if std::fs::create_dir_all(&dir).is_ok() && std::fs::write(&path, &bytes).is_ok() {
+            d.file = path.to_string_lossy().into_owned();
+        }
+    }
+    Ok(d)
 }

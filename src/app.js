@@ -54,6 +54,20 @@ const SOURCES = {
   iptorrents:{label:'IPTorrents', kind:'site'},
   kaggle:    {label:'Kaggle', kind:'site'},
   musescore: {label:'MuseScore', kind:'site'},
+  openverse: {label:'Openverse', kind:'api'},
+  nasa:      {label:'NASA Images', kind:'api'},
+  aic:       {label:'Art Institute of Chicago', kind:'api'},
+  met:       {label:'The Met', kind:'api'},
+  pixiv:     {label:'Pixiv', kind:'site'},
+  pinterest: {label:'Pinterest', kind:'site'},
+  behance:   {label:'Behance', kind:'site'},
+  flickr:    {label:'Flickr', kind:'site'},
+  deviantart:{label:'DeviantArt', kind:'site'},
+  unsplash:  {label:'Unsplash', kind:'site'},
+  pexels:    {label:'Pexels', kind:'site'},
+  pixabay:   {label:'Pixabay', kind:'site'},
+  danbooru:  {label:'Danbooru', kind:'site'},
+  wallhaven: {label:'Wallhaven', kind:'site'},
 };
 
 const ENGINES = {
@@ -90,6 +104,7 @@ const SKIP_HOSTS = /(^|\.)(facebook|twitter|x|instagram|linkedin|pinterest|tikto
 // Sites that show documents but keep the download behind a login or a script button.
 const WALLED = /(^|\.)(scribd\.com|musescore\.com|issuu\.com|yumpu\.com|academia\.edu|docplayer\.(net|org|info)|pdfcoffee\.com|slideshare\.net|coursehero\.com|studocu\.com|dokumen\.pub|vdocuments\.(mx|net|site)|pdfdrive\.com|sheetmusicplus\.com|musicnotes\.com)$/;
 const DOC_SITES = ['archive.org', 'scribd.com', 'issuu.com', 'docplayer.net', 'pdfcoffee.com', 'github.com'];
+const PIC_ONLY = new Set(['openverse', 'nasa', 'aic', 'met']);
 const TITLE_TYPES = new Set(['pdf', 'docx', 'xlsx', 'pptx', 'epub', 'odt', 'torrent']);
 
 /* ---------------- magnet links ---------------- */
@@ -282,6 +297,7 @@ let run = null;
 let renderPending = false;
 
 function currentMode(){ return document.querySelector('input[name=mode]:checked')?.value || 'standard'; }
+function currentKind(){ return document.querySelector('input[name=kind]:checked')?.value || 'file'; }
 function braveKey(){ try { return (localStorage.getItem('braveKey') || '').trim(); } catch { return ''; } }
 
 function newRun(){
@@ -292,11 +308,12 @@ function newRun(){
   const sources = [...document.querySelectorAll('.src:checked')].map(x => x.value);
   const matchers = {};
   for (const md of ['loose', 'standard', 'strict']) matchers[md] = packs.map(p => buildMatcher(p, md, matchCase)).filter(Boolean);
-  const torrent = $('optTorrent').checked;
+  const kind = currentKind();
+  const torrent = kind === 'torrent', picture = kind === 'picture';
   const r = {
     id: 'run' + Date.now() + '_' + Math.random().toString(36).slice(2),
-    mode, torrent, opts: {matchCase}, packs, level, cfg: DEPTH[level],
-    types: torrent ? ['torrent'] : parseTypes($('qType').value),
+    mode, kind, torrent, picture, opts: {matchCase}, packs, level, cfg: DEPTH[level],
+    types: torrent ? ['torrent'] : picture ? [] : parseTypes($('qType').value),
     matchers, sources,
     lanes: Object.fromEntries(Object.keys(LANES).map(k => [k, {q:[], active:0}])),
     stopped:false, done:false, probeTimer:null, probesUsed:0, seq:0,
@@ -306,9 +323,10 @@ function newRun(){
     stats:{requests:0, scanned:0, pages:0, probed:0},
     src:{}, started:Date.now(),
   };
-  const engines = sources.filter(s => ENGINES[s]);
-  r.sites = activeSites(torrent);
-  const apis = sources.filter(s => !ENGINES[s] && (!torrent || s === 'ia'));
+  const engines = sources.filter(s => ENGINES[s] && (!picture || PIC_ENGINES.includes(s)));
+  r.sites = activeSites(kind);
+  const apis = sources.filter(s => !ENGINES[s] && (picture ? PIC_SOURCES.includes(s) : (SOURCES[s]?.kind === 'api' && !PIC_ONLY.has(s) && (!torrent || s === 'ia'))));
+  r.sources = [...engines, ...apis];
   r.chips = [...engines, ...(engines.length ? ['web'] : []), ...apis, ...r.sites.map(s => s.id)];
   for (const s of r.chips) r.src[s] = {req:0, files:0, err:0, pages:0, links:0, state:'running', last:''};
   return r;
@@ -790,10 +808,10 @@ async function engineSearch(r, key, query, page){
   st.links += links.length;
   for (const l of links){
     if (l.magnet || /^magnet:/i.test(l.url)){ if (r.torrent) considerMagnet(r, key, l.url, l.text, {container: E.label + ' result', containerUrl: ''}); continue; }
-    if (WALLED.test(hostOf(l.url))){ addPage(r, l.url, l.text); continue; }
-    enqueue(r, 'crawl', 'web', () => visit(r, l.url, 0, l.text, E.label + ' result', '', ''));
+    if (WALLED.test(hostOf(l.url))){ if (!r.picture) addPage(r, l.url, l.text); continue; }
+    enqueue(r, 'crawl', 'web', () => r.picture ? picVisit(r, l.url, l.text) : visit(r, l.url, 0, l.text, E.label + ' result', '', ''));
   }
-  if (links.length >= 5 && page < r.cfg.enginePages) enqueue(r, 'engine', key, () => engineSearch(r, key, query, page + 1));
+  if (links.length >= 5 && page < (r.picture ? 1 : r.cfg.enginePages)) enqueue(r, 'engine', key, () => engineSearch(r, key, query, page + 1));
 }
 
 /* ---------------- robots.txt (polite crawling) ---------------- */
@@ -1338,7 +1356,7 @@ function fmtSize(b){
 function scheduleRender(){
   if (renderPending) return;
   renderPending = true;
-  requestAnimationFrame(() => { renderPending = false; renderRows(); renderPages(); renderDownloads(); });
+  requestAnimationFrame(() => { renderPending = false; if (run && run.picture) renderPics(); else renderRows(); renderPages(); renderDownloads(); });
 }
 const renderAll = scheduleRender;
 
@@ -1592,7 +1610,7 @@ function renderRows(){
 function renderPages(){
   const r = run;
   const box = $('pagesBox');
-  if (!r || r.mode === 'strict' || !r.pages.size){ box.hidden = true; return; }
+  if (!r || r.mode === 'strict' || r.picture || !r.pages.size){ box.hidden = true; return; }
   box.hidden = false;
   const list = [...r.pages.values()].sort((a, b) => b.cov - a.cov || a.seq - b.seq).slice(0, 40);
   $('pagesSum').textContent = 'Pages that offer it (' + r.pages.size + ') – these sites need a login or a button to download';
@@ -1624,7 +1642,8 @@ function renderStatus(){
   if (!r) return;
   const secs = Math.round((Date.now() - r.started) / 1000);
   const s = r.stats;
-  const txt = `${s.requests} requests · ${s.pages} web pages · ${s.scanned.toLocaleString()} files seen · ${r.visibleCount} matches · ${s.probed} checked live · ${secs}s`;
+  const what = r.picture ? 'pictures' : 'files';
+  const txt = `${s.requests} requests · ${s.pages} web pages · ${s.scanned.toLocaleString()} ${what} seen · ${r.visibleCount} matches · ${s.probed} checked live · ${secs}s`;
   $('status').innerHTML = (r.done ? (r.stopped ? 'Stopped. ' : 'Finished. ') : '<span class="spin"></span>') + txt;
   $('sourceChips').innerHTML = r.chips.map(k => {
     const st = r.src[k];
@@ -1635,7 +1654,7 @@ function renderStatus(){
     const body = kind === 'engine' ? `${st.links} results · ${st.req} req`
       : kind === 'crawl' ? `${st.pages} pages · ${st.files.toLocaleString()} file links`
       : kind === 'site' ? `${st.files.toLocaleString()} results · ${st.req} req`
-      : `${st.files.toLocaleString()} files · ${st.req} req`;
+      : `${st.files.toLocaleString()} ${r.picture ? 'pictures' : 'files'} · ${st.req} req`;
     return `<span class="chip ${cls}"${tip}><b>${html(label)}</b> · ${body}${st.err ? ' · ' + st.err + ' errors' : ''}${st.state === 'limit' ? ' · blocked' : ''}</span>`;
   }).join('');
   // Problems in plain sight (not only as a hover tooltip).
@@ -1656,7 +1675,7 @@ function finishUi(r){
 
 /* ---------------- search control ---------------- */
 function startSearch(){
-  if (!splitList($('qName').value).length){ $('status').textContent = 'Type at least one file name.'; $('qName').focus(); return; }
+  if (!splitList($('qName').value).length){ $('status').textContent = currentKind() === 'picture' ? 'Type what the picture should show.' : 'Type at least one file name.'; $('qName').focus(); return; }
   if (run && !run.done) stopSearch();
   const r = newRun();
   if (!r.sources.length){ $('status').textContent = 'Tick at least one source.'; return; }
@@ -1667,9 +1686,12 @@ function startSearch(){
   $('btnStop').disabled = false;
   $('pagesBox').open = r.mode === 'loose';
   $('thLevel').textContent = r.torrent ? 'Seeders' : 'Level';
+  showKindView(r.kind);
+  if (r.picture) picSel.clear();
   scheduleRender(); renderStatus();
   clearInterval(statusTimer);
   statusTimer = setInterval(renderStatus, 400);
+  if (r.picture){ startPictureSearch(r); checkDone(r); return; }
   for (const p of r.packs){
     for (const s of r.sources){
       if (ENGINES[s]) for (const q of engineQueries(r, p)) enqueue(r, 'engine', s, () => engineSearch(r, s, q, 1));
@@ -1677,6 +1699,7 @@ function startSearch(){
     }
     for (const site of r.sites) enqueue(r, 'site', site.id, () => siteSearch(r, site, p));
   }
+  checkDone(r);
 }
 function stopSearch(){
   const r = run;
@@ -1792,12 +1815,33 @@ $('loginList').addEventListener('click', e => {
   const b = e.target.closest('[data-lact]');
   if (b) loginAction(b);
 });
-function syncTorrentTick(){
-  const on = $('optTorrent').checked;
-  $('qType').disabled = on;
-  $('torHint').hidden = !on;
+const KIND_TEXT = {
+  file:    {label: 'File name', ph: 'e.g.  annual report, user manual 2024, spec sheet', type: 'e.g.  pdf, docx, epub'},
+  torrent: {label: 'Torrent name', ph: 'e.g.  ubuntu 24.04, big buck bunny', type: 'torrents only'},
+  picture: {label: 'Picture of', ph: 'e.g.  red fox in snow, eiffel tower at night', type: 'use the filters above the pictures'},
+};
+// which page part shows the results: the table (File / Torrent) or the thumbnail grid (Picture)
+function showKindView(kind){
+  $('resultsBox').hidden = kind === 'picture';
+  $('picBox').hidden = kind !== 'picture';
 }
-$('optTorrent').addEventListener('change', syncTorrentTick);
+function syncKind(){
+  const k = currentKind();
+  const t = KIND_TEXT[k];
+  $('qNameLabel').textContent = t.label;
+  $('qName').placeholder = t.ph;
+  $('qType').disabled = k !== 'file';
+  $('qType').placeholder = t.type;
+  $('torHint').hidden = k !== 'torrent';
+  $('picHint').hidden = k !== 'picture';
+  for (const el of document.querySelectorAll('[data-kinds]')) el.hidden = !el.dataset.kinds.split(' ').includes(k);
+  showKindView(k);
+  if (run && run.kind !== k){
+    if (k === 'picture') $('picGrid').innerHTML = '<div class="empty">Type what the picture should show and press Search.</div>';
+    else $('rows').innerHTML = '<tr><td colspan="8" class="empty">Press Search to search in this mode.</td></tr>';
+  }
+}
+for (const el of document.querySelectorAll('input[name=kind]')) el.addEventListener('change', syncKind);
 listen('dl-progress', ev => {
   const p = ev.payload;
   for (const d of downloads.values()) if (d.id === p.job){ d.got = p.got; d.total = p.total; scheduleRender(); break; }
@@ -1810,18 +1854,19 @@ try {
     if (saved.mode){ const el = document.querySelector('input[name=mode][value="' + saved.mode + '"]'); if (el) el.checked = true; }
     $('optCase').checked = !!saved.matchCase;
     if (saved.depth) $('optDepth').value = saved.depth;
-    $('optTorrent').checked = !!saved.torrent;
+    const kd = saved.kind || (saved.torrent ? 'torrent' : 'file');
+    const ke = document.querySelector('input[name=kind][value="' + kd + '"]'); if (ke) ke.checked = true;
     if (saved.sources) for (const c of document.querySelectorAll('.src')) c.checked = saved.sources.includes(c.value);
   }
   $('braveKey').value = braveKey();
   $('braveKeyState').textContent = braveKey() ? 'key saved – Brave uses the API' : '';
 } catch {}
 showModeHelp();
-syncTorrentTick();
+syncKind();
 document.addEventListener('change', () => {
   try {
     localStorage.setItem('opts2', JSON.stringify({
-      mode: currentMode(), matchCase: $('optCase').checked, depth: $('optDepth').value, torrent: $('optTorrent').checked,
+      mode: currentMode(), matchCase: $('optCase').checked, depth: $('optDepth').value, kind: currentKind(),
       sources: [...document.querySelectorAll('.src:checked')].map(x => x.value),
     }));
   } catch {}

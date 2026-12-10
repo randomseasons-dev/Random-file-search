@@ -11,9 +11,14 @@
   <h1 id="appTitle">Internet File Searcher</h1>
 
   <div class="panel">
+    <div class="seg kind" role="radiogroup" aria-label="What to search for">
+      <label title="Files of any type (PDF, documents, archives, …)"><input type="radio" name="kind" value="file" checked><span>📄 File</span></label>
+      <label title="Only .torrent files and magnet links, most seeders first"><input type="radio" name="kind" value="torrent"><span>🧲 Torrent</span></label>
+      <label title="Only pictures, shown as thumbnails with filters"><input type="radio" name="kind" value="picture"><span>🖼 Picture</span></label>
+    </div>
     <div class="inputs">
       <div>
-        <label class="f" for="qName">File name</label>
+        <label class="f" for="qName" id="qNameLabel">File name</label>
         <input type="text" id="qName" placeholder="e.g.  annual report, user manual 2024, spec sheet" autocomplete="off" spellcheck="false">
         <div class="hint">Separate packs with commas. Words between commas are searched as one pack.</div>
       </div>
@@ -21,10 +26,10 @@
         <label class="f" for="qType">File type</label>
         <div class="typerow">
           <input type="text" id="qType" placeholder="e.g.  pdf, docx, epub" autocomplete="off" spellcheck="false">
-          <label class="tor" title="Only .torrent files and magnet links, most seeders first. Download gets the content inside this app."><input type="checkbox" id="optTorrent"> Torrent</label>
         </div>
         <div class="hint">Optional. Comma-separated. Empty = any type.</div>
         <div class="hint tor-hint" id="torHint" hidden>Torrent: only .torrent files and magnet links, sorted by seeders (most first). Download gets the content inside this app; sharing stops when it is done.</div>
+        <div class="hint tor-hint" id="picHint" hidden>Picture: only pictures, each checked live (real picture, width × height, file size). Filter by size, shape, format, colour and licence after the search.</div>
       </div>
     </div>
 
@@ -51,15 +56,20 @@
       <label><input type="checkbox" class="src" value="ddg" checked> DuckDuckGo</label>
       <label><input type="checkbox" class="src" value="bing" checked> Bing</label>
       <label><input type="checkbox" class="src" value="brave" checked> Brave</label>
-      <label><input type="checkbox" class="src" value="startpage" checked> Startpage</label>
+      <label data-kinds="file torrent"><input type="checkbox" class="src" value="startpage" checked> Startpage</label>
       <label><input type="checkbox" class="src" value="mojeek" checked> Mojeek</label>
-      <span class="grp">File sites:</span>
+      <span class="grp" data-kinds="file torrent">File sites:</span>
+      <span class="grp" data-kinds="picture">Picture sites:</span>
       <label><input type="checkbox" class="src" value="ia" checked> Internet Archive</label>
-      <label><input type="checkbox" class="src" value="commons" checked> Wikimedia Commons</label>
-      <label><input type="checkbox" class="src" value="zenodo" checked> Zenodo</label>
-      <label><input type="checkbox" class="src" value="openalex" checked> OpenAlex</label>
-      <label><input type="checkbox" class="src" value="github" checked> GitHub</label>
-      <label><input type="checkbox" class="src" value="hf" checked> Hugging Face</label>
+      <label data-kinds="file picture"><input type="checkbox" class="src" value="commons" checked> Wikimedia Commons</label>
+      <label data-kinds="file"><input type="checkbox" class="src" value="zenodo" checked> Zenodo</label>
+      <label data-kinds="file"><input type="checkbox" class="src" value="openalex" checked> OpenAlex</label>
+      <label data-kinds="file"><input type="checkbox" class="src" value="github" checked> GitHub</label>
+      <label data-kinds="file"><input type="checkbox" class="src" value="hf" checked> Hugging Face</label>
+      <label data-kinds="picture"><input type="checkbox" class="src" value="openverse" checked> Openverse</label>
+      <label data-kinds="picture"><input type="checkbox" class="src" value="nasa" checked> NASA</label>
+      <label data-kinds="picture"><input type="checkbox" class="src" value="aic" checked> Art Institute of Chicago</label>
+      <label data-kinds="picture"><input type="checkbox" class="src" value="met" checked> The Met</label>
     </div>
 
     <div class="adv">
@@ -83,7 +93,7 @@
         <h2>Logins</h2>
         <button class="small" id="btnLoginsClose">Close</button>
       </div>
-      <div class="hint">Every site with a saved login is searched too: torrent sites when Torrent is ticked, file / data sites when it is not.
+      <div class="hint">Every site with a saved login is searched too, in its own mode: file / data sites in File mode, torrent sites in Torrent mode, picture sites in Picture mode.
         Passwords and keys are kept in Windows Credential Manager (encrypted for your Windows user), never in a plain file.
         Sites with a login CAPTCHA or a "checking your browser" page open in their own window: your id and password are filled in, you press the site's login button and pass the check yourself; the window then stays logged in.</div>
       <div id="loginList"></div>
@@ -98,11 +108,92 @@
     <div class="errs" id="srcErrors" hidden></div>
   </div>
 
-  <div class="results">
+  <div class="results" id="resultsBox">
     <table>
       <thead><tr><th>#</th><th id="thLevel">Level</th><th>File</th><th>Type</th><th>Size</th><th>Why</th><th>Found in</th><th>Download</th></tr></thead>
       <tbody id="rows"><tr><td colspan="8" class="empty">Type a file name and press Search.</td></tr></tbody>
     </table>
+  </div>
+
+  <div class="picbox" id="picBox" hidden>
+    <div class="pfilters">
+      <label>Size
+        <select id="pfSize">
+          <option value="">Any size</option>
+          <option value="icon">Icon (up to 128 px)</option>
+          <option value="small">Small (129–499 px)</option>
+          <option value="medium">Medium (500–1199 px)</option>
+          <option value="large">Large (1200 px +)</option>
+          <option value="wall">Wallpaper (1920 × 1080 +)</option>
+        </select>
+      </label>
+      <label>At least <input type="number" id="pfMinW" min="0" step="100" placeholder="width"> × <input type="number" id="pfMinH" min="0" step="100" placeholder="height"> px</label>
+      <label>Shape
+        <select id="pfOrient">
+          <option value="">Any shape</option>
+          <option value="land">Landscape</option>
+          <option value="port">Portrait</option>
+          <option value="square">Square</option>
+          <option value="pano">Panorama (2:1 or wider)</option>
+        </select>
+      </label>
+      <label>Aspect
+        <select id="pfAspect">
+          <option value="">Any</option>
+          <option>16:9</option><option>16:10</option><option>21:9</option><option>4:3</option><option>3:2</option><option>1:1</option><option>3:4</option><option>2:3</option><option>9:16</option>
+        </select>
+      </label>
+      <span class="pfgrp">Format
+        <label><input type="checkbox" class="pffmt" value="jpg">JPG</label>
+        <label><input type="checkbox" class="pffmt" value="png">PNG</label>
+        <label><input type="checkbox" class="pffmt" value="gif">GIF</label>
+        <label><input type="checkbox" class="pffmt" value="webp">WebP</label>
+        <label><input type="checkbox" class="pffmt" value="svg">SVG</label>
+        <label><input type="checkbox" class="pffmt" value="avif">AVIF</label>
+        <label><input type="checkbox" class="pffmt" value="other">other</label>
+      </span>
+      <label><input type="checkbox" id="pfAnim"> Animated only</label>
+      <label>File size <input type="number" id="pfMinMB" min="0" step="0.5" placeholder="min"> – <input type="number" id="pfMaxMB" min="0" step="0.5" placeholder="max"> MB</label>
+      <label>Licence
+        <select id="pfLic">
+          <option value="">Any licence</option>
+          <option value="free">Free to use (CC0, public domain, …)</option>
+          <option value="credit">Free with credit (CC BY, …)</option>
+          <option value="unknown">Rights reserved / unknown</option>
+        </select>
+      </label>
+      <span class="pfgrp">Colour <span id="pfColours" class="swatches"></span></span>
+      <label>Source <select id="pfSource"><option value="">Any source</option></select></label>
+      <label><input type="checkbox" id="pfDup" checked> Hide duplicates</label>
+      <label title="Only pictures that were opened and confirmed to be real, working pictures"><input type="checkbox" id="pfChecked"> Checked only</label>
+      <button class="small" id="pfReset">Reset filters</button>
+    </div>
+    <div class="ptools">
+      <span id="picCount" class="sub"></span>
+      <button class="small" id="btnPicAll">Select all shown</button>
+      <button class="small" id="btnPicNone">Clear selection</button>
+      <button class="small" id="btnPicDl" disabled>Download selected</button>
+      <label class="psize">Thumbnail size <input type="range" id="picSize" min="80" max="400" step="10" value="180"> <span id="picSizeVal">180 px</span></label>
+    </div>
+    <div class="pgrid" id="picGrid"><div class="empty">Type what the picture should show and press Search.</div></div>
+    <button class="small pmore" id="picMore" hidden>Show more</button>
+  </div>
+
+  <div class="picview" id="picView" hidden>
+    <div class="pvbox">
+      <div class="pvimg" id="pvImg"></div>
+      <div class="pvside">
+        <div class="pvbtns">
+          <button class="small" id="pvPrev" title="Previous (←)">◀</button>
+          <button class="small" id="pvNext" title="Next (→)">▶</button>
+          <button class="small" id="pvDl">Download</button>
+          <button class="small" id="pvPage">Open page</button>
+          <button class="small" id="pvClose" title="Close (Esc)">✕</button>
+        </div>
+        <div class="sub" id="pvLoad"></div>
+        <div id="pvInfo"></div>
+      </div>
+    </div>
   </div>
 
   <details class="pages" id="pagesBox" hidden>
@@ -117,5 +208,6 @@
 </div>
 <script src="sites.js"></script>
 <script src="app.js"></script>
+<script src="pictures.js"></script>
 </body>
 </html>

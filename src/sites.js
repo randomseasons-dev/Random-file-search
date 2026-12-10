@@ -67,7 +67,23 @@ out.push({title:T(a),topic:a.href,dl:d?d.href:'',seed:N(T(C.seed?tr.querySelecto
 return out;`;
 }
 
-/* ---------- the 10 sites ---------- */
+// Picture sites: like pageScript, but waits up to ~20 s (the extract returns null = not ready yet).
+function picScript(extractBody){
+  return `(function(){var tries=0;
+function send(o){location.href='https://ifs-capture.invalid/?d='+encodeURIComponent(JSON.stringify(o));}
+function go(){try{
+if(/just a moment|attention required|checking your browser|ddos-guard/i.test(document.title)||document.querySelector('#challenge-form,#cf-wrapper,.cf-turnstile,#challenge-stage,#turnstile-wrapper'))return send({state:'challenge'});
+var rows=(function(){${extractBody}})();
+var pw=!!document.querySelector('input[type=password]');
+if((!rows||!rows.length)&&tries++<40)return setTimeout(go,500);
+rows=rows||[];
+send({state:(!rows.length&&pw)?'login':'ok',rows:rows.slice(0,120),title:document.title});
+}catch(e){send({state:'error',note:String(e)})}}
+go();})();`;
+}
+const u_ = s => String(s || '').replace(/_/g, ' ');
+
+/* ---------- the sites ---------- */
 const LOGIN_SITES = [
   {
     id: 'rutracker', label: 'RuTracker', group: 'torrent', kind: 'window', needsLogin: true,
@@ -219,6 +235,171 @@ if(!out.length){[].forEach.call(document.querySelectorAll('a[href*="/scores/"]')
 if(m&&t&&t.length>2&&!out.some(function(o){return o.topic===a.href}))out.push({title:t,topic:a.href,dl:'https://musescore.com/score/'+m[1]+'/download/pdf',type:'pdf'})});}
 return out;`),
   },
+  /* ----- picture sites (Picture mode) ----- */
+  {
+    id: 'pixiv', label: 'Pixiv', group: 'picture', kind: 'window', needsLogin: true,
+    unlock: 'Illustrations and manga art, full-size originals (safe pictures only). Searched in its own window with your account.',
+    host: 'pixiv.net', signup: 'https://accounts.pixiv.net/signup',
+    loginUrl: 'https://accounts.pixiv.net/login', userSel: 'input[autocomplete="username"], input[type=email], input[type=text]', passSel: 'input[type=password]',
+    fields: ['Email / pixiv ID', 'Password'],
+    search: q => 'https://www.pixiv.net/en/tags/' + enc(q) + '/artworks',
+    script: q => picScript(`var Q=${JSON.stringify(String(q || 'test'))};
+if(!window.__ifsP){window.__ifsP=1;window.__ifsR=null;
+fetch('/ajax/search/artworks/'+encodeURIComponent(Q)+'?word='+encodeURIComponent(Q)+'&order=date_d&mode=safe&p=1&s_mode=s_tag&type=all&lang=en',{credentials:'include'}).then(function(r){return r.json()}).then(function(j){
+var d=((j.body&&j.body.illustManga&&j.body.illustManga.data)||[]).filter(function(x){return x&&x.id&&!x.xRestrict}).slice(0,40);
+return Promise.all(d.map(function(x){return fetch('/ajax/illust/'+x.id+'/pages',{credentials:'include'}).then(function(r){return r.json()}).then(function(pj){var b=(pj.body&&pj.body[0])||{};var u=b.urls||{};
+return {url:u.original||u.regular||x.url,alts:[u.regular].filter(Boolean),thumb:x.url,page:'https://www.pixiv.net/en/artworks/'+x.id,title:x.title||'',tags:(x.tags||[]).join(' '),creator:x.userName||'',w:b.width||x.width||0,h:b.height||x.height||0}}).catch(function(){return null})}))
+.then(function(a){window.__ifsR=a.filter(Boolean)});}).catch(function(){window.__ifsR=[]});}
+return window.__ifsR;`),
+  },
+  {
+    id: 'pinterest', label: 'Pinterest', group: 'picture', kind: 'window', needsLogin: true,
+    unlock: 'Pins, opened at their original size. Searched in its own window with your account.',
+    host: 'pinterest.com', signup: 'https://www.pinterest.com/',
+    loginUrl: 'https://www.pinterest.com/login/', userSel: '#email, input[type=email]', passSel: '#password, input[type=password]',
+    fields: ['Email', 'Password'],
+    search: q => 'https://www.pinterest.com/search/pins/?q=' + enc(q),
+    script: () => picScript(`var out=[],seen={};
+[].forEach.call(document.querySelectorAll('img[src*="pinimg.com"]'),function(im){var s=im.getAttribute('src')||'';var m=s.match(/^(https:\\/\\/i\\.pinimg\\.com)\\/[^\\/]+\\/(.+)$/);if(!m||seen[m[2]])return;
+var a=im.closest('a[href*="/pin/"]');if(!a)return;seen[m[2]]=1;
+out.push({url:m[1]+'/originals/'+m[2],alts:[m[1]+'/736x/'+m[2]],thumb:m[1]+'/236x/'+m[2],page:a.href,title:im.getAttribute('alt')||''});});
+return (out.length>=10||tries>12)?out:null;`),
+  },
+  {
+    id: 'behance', label: 'Behance', group: 'picture', kind: 'window', needsLogin: true,
+    unlock: 'Design and photo project pictures, at the largest size shown. Searched in its own window (an Adobe account).',
+    host: 'behance.net', signup: 'https://www.behance.net/',
+    loginUrl: 'https://www.behance.net/signin', userSel: 'input[type=email], #EmailPage-EmailField', passSel: 'input[type=password], #PasswordPage-PasswordField',
+    fields: ['Email (Adobe account)', 'Password'],
+    search: q => 'https://www.behance.net/search/images?search=' + enc(q),
+    script: () => picScript(`var out=[],seen={};
+[].forEach.call(document.querySelectorAll('img'),function(im){var src=im.currentSrc||im.src||'';if(!/behance\\.net/.test(src))return;var ss=im.getAttribute('srcset')||'';var best=src,bw=0;
+ss.split(',').forEach(function(p){var q=p.trim().split(/\\s+/);var w=parseFloat(q[1])||0;if(q[0]&&w>bw){bw=w;best=q[0]}});
+if(seen[best]||/\\/user\\/|avatar|profile/i.test(best))return;seen[best]=1;var a=im.closest('a[href*="/gallery/"]');
+var fs=best.replace(/\\/project_modules\\/[^\\/]+\\//,'/project_modules/fs/');
+out.push({url:fs,alts:[best.replace(/\\/project_modules\\/[^\\/]+\\//,'/project_modules/max_1200/'),best],thumb:src,page:a?a.href:location.href,title:im.getAttribute('alt')||(a?(a.getAttribute('title')||''):'')});});
+return (out.length>=10||tries>12)?out:null;`),
+  },
+  {
+    id: 'flickr', label: 'Flickr', group: 'picture', kind: 'api', needsLogin: true,
+    unlock: 'Billions of photos with their licence, at the largest size the owner allows (safe search on).',
+    secretHint: 'Free key: flickr.com/services/apps/create → "Apply for a non-commercial key". Only the key is needed.',
+    host: 'flickr.com', signup: 'https://www.flickr.com/services/apps/create/',
+    fields: ['(not needed)', 'API key'],
+    pics: async (r, q, page) => {
+      const d = await pj(r, 'https://api.flickr.com/services/rest/?method=flickr.photos.search&api_key={{flickr:pass}}&format=json&nojsoncallback=1&safe_search=1&content_type=1&media=photos&sort=relevance&per_page=100&page=' + page +
+        '&text=' + enc(q) + '&extras=' + enc('url_o,url_k,url_h,url_l,url_c,url_q,license,owner_name,tags,description'), 'flickr', 1100, 'flickr');
+      if (d.stat === 'fail') throw new Error('Flickr: ' + (d.message || 'refused'));
+      const L = {0: 'All rights reserved', 1: 'CC BY-NC-SA', 2: 'CC BY-NC', 3: 'CC BY-NC-ND', 4: 'CC BY', 5: 'CC BY-SA', 6: 'CC BY-ND', 7: 'No known copyright restrictions', 8: 'US Government work', 9: 'CC0', 10: 'Public domain'};
+      const items = (d.photos?.photo || []).map(x => {
+        const sz = ['o', 'k', 'h', 'l', 'c'].find(k => x['url_' + k]);
+        if (!sz) return null;
+        return {url: x['url_' + sz], alts: ['l', 'c'].filter(k => k !== sz && x['url_' + k]).map(k => x['url_' + k]), thumb: x.url_q || '',
+          page: 'https://www.flickr.com/photos/' + x.owner + '/' + x.id, title: x.title || '', tags: x.tags || '',
+          desc: stripHtml(x.description?._content || '').slice(0, 400), w: +x['width_' + sz] || 0, h: +x['height_' + sz] || 0,
+          license: L[x.license] || '', creator: x.ownername || ''};
+      }).filter(Boolean);
+      return {items, more: (d.photos?.page || 1) < (d.photos?.pages || 1)};
+    },
+  },
+  {
+    id: 'deviantart', label: 'DeviantArt', group: 'picture', kind: 'api', needsLogin: true,
+    unlock: 'Digital art and photography at full size (mature content off).',
+    secretHint: 'Free: deviantart.com/developers → Register your application → copy the client_id and client_secret.',
+    host: 'deviantart.com', signup: 'https://www.deviantart.com/developers/apps',
+    fields: ['Client ID', 'Client secret'],
+    pics: async (r, q, page) => {
+      const s = siteById('deviantart');
+      if (!s.token || Date.now() - s.tokenAt > 50 * 60000){
+        const t = await pj(r, 'https://www.deviantart.com/oauth2/token?grant_type=client_credentials&client_id={{deviantart:user}}&client_secret={{deviantart:pass}}', 'deviantart', 1500, 'deviantart');
+        if (!t.access_token) throw new Error('DeviantArt refused the client id / secret');
+        s.token = t.access_token; s.tokenAt = Date.now();
+      }
+      const d = await pj(r, 'https://www.deviantart.com/api/v1/oauth2/browse/popular?q=' + enc(q) + '&limit=24&offset=' + (page - 1) * 24 + '&mature_content=false&access_token=' + enc(s.token), 'deviantart', 1500, 'deviantart');
+      const items = (d.results || []).filter(x => x.content && x.content.src && !x.is_mature).map(x => ({
+        url: x.content.src, thumb: (x.thumbs || []).slice(-1)[0]?.src || x.preview?.src || '', page: x.url, title: x.title || '',
+        w: +x.content.width || 0, h: +x.content.height || 0, bytes: +x.content.filesize || 0, creator: x.author?.username || ''}));
+      return {items, more: !!d.has_more};
+    },
+  },
+  {
+    id: 'unsplash', label: 'Unsplash', group: 'picture', kind: 'api', needsLogin: true,
+    unlock: 'High-quality free photos at full size (Unsplash licence: free to use).',
+    secretHint: 'Free: unsplash.com/developers → New Application → copy the "Access Key".',
+    host: 'unsplash.com', signup: 'https://unsplash.com/oauth/applications',
+    fields: ['(not needed)', 'Access key'],
+    pics: async (r, q, page) => {
+      const d = await pj(r, 'https://api.unsplash.com/search/photos?query=' + enc(q) + '&per_page=30&page=' + page + '&content_filter=high&client_id={{unsplash:pass}}', 'unsplash', 1500, 'unsplash');
+      const items = (d.results || []).map(x => ({url: x.urls?.full || x.urls?.raw, alts: [x.urls?.regular].filter(Boolean), thumb: x.urls?.small || '',
+        page: x.links?.html || '', title: x.alt_description || x.description || '', desc: x.description || '',
+        tags: (x.tags || []).map(t => t.title).join(' '), w: +x.width || 0, h: +x.height || 0,
+        license: 'Unsplash licence (free to use)', creator: x.user?.name || '', colours: x.color ? [hexColour(x.color)].filter(Boolean) : null}));
+      return {items, more: page < (d.total_pages || 1)};
+    },
+  },
+  {
+    id: 'pexels', label: 'Pexels', group: 'picture', kind: 'api', needsLogin: true,
+    unlock: 'Free stock photos at original size (Pexels licence: free to use).',
+    secretHint: 'Free: pexels.com/api → "Get started" → copy your API key.',
+    host: 'pexels.com', signup: 'https://www.pexels.com/api/',
+    fields: ['(not needed)', 'API key'],
+    pics: async (r, q, page) => {
+      const d = await pj(r, 'https://api.pexels.com/v1/search?query=' + enc(q) + '&per_page=80&page=' + page, 'pexels', 1200, 'pexels');
+      const items = (d.photos || []).map(x => ({url: x.src?.original, alts: [x.src?.large2x].filter(Boolean), thumb: x.src?.medium || '',
+        page: x.url || '', title: x.alt || '', w: +x.width || 0, h: +x.height || 0,
+        license: 'Pexels licence (free to use)', creator: x.photographer || '', colours: x.avg_color ? [hexColour(x.avg_color)].filter(Boolean) : null}));
+      return {items, more: !!d.next_page};
+    },
+  },
+  {
+    id: 'pixabay', label: 'Pixabay', group: 'picture', kind: 'api', needsLogin: true,
+    unlock: 'Free photos, illustrations and vector art (Pixabay licence: free to use; safe search on).',
+    secretHint: 'Free: log in on pixabay.com, open pixabay.com/api/docs – your key is shown there.',
+    host: 'pixabay.com', signup: 'https://pixabay.com/api/docs/',
+    fields: ['(not needed)', 'API key'],
+    pics: async (r, q, page) => {
+      const d = await pj(r, 'https://pixabay.com/api/?key={{pixabay:pass}}&q=' + enc(q.slice(0, 100)) + '&per_page=100&page=' + page + '&safesearch=true', 'pixabay', 1000, 'pixabay');
+      const items = (d.hits || []).map(x => ({url: x.imageURL || x.fullHDURL || x.largeImageURL, alts: [x.largeImageURL, x.webformatURL].filter(Boolean),
+        thumb: x.webformatURL || x.previewURL || '', page: x.pageURL || '', title: x.tags || '', tags: x.tags || '',
+        w: +x.imageWidth || 0, h: +x.imageHeight || 0, license: 'Pixabay licence (free to use)', creator: x.user || ''}));
+      return {items, more: page * 100 < (d.totalHits || 0)};
+    },
+  },
+  {
+    id: 'danbooru', label: 'Danbooru', group: 'picture', kind: 'api', needsLogin: false,
+    unlock: 'Anime-style art by tag, original files. Only pictures rated "general" (safe) are searched. Works without a key; a key lifts the limits.',
+    secretHint: 'Optional: danbooru.donmai.us → My Account → API Key. Your username goes in the first box.',
+    host: 'danbooru.donmai.us', signup: 'https://danbooru.donmai.us/users/new',
+    fields: ['Username', 'API key'],
+    pics: async (r, q, page) => {
+      const s = siteById('danbooru');
+      const tag = q.trim().toLowerCase().replace(/\s+/g, '_');
+      const auth = hasLogin(s) ? '&login={{danbooru:user}}&api_key={{danbooru:pass}}' : '';
+      const d = await pj(r, 'https://danbooru.donmai.us/posts.json?limit=100&page=' + page + '&tags=' + enc(tag + ' rating:g') + auth, 'danbooru', 1000, 'danbooru');
+      const items = (Array.isArray(d) ? d : []).filter(x => x.file_url && !x.is_deleted && IMG_EXT.has(String(x.file_ext || '').toLowerCase())).map(x => ({
+        url: x.file_url, alts: [x.large_file_url].filter(u => u && u !== x.file_url), thumb: x.preview_file_url || '',
+        page: 'https://danbooru.donmai.us/posts/' + x.id, title: u_(x.tag_string_character || x.tag_string_copyright || tag),
+        tags: [u_(x.tag_string_general), u_(x.tag_string_character), u_(x.tag_string_copyright), u_(tag)].join(' '),
+        w: +x.image_width || 0, h: +x.image_height || 0, bytes: +x.file_size || 0, fmt: x.file_ext, creator: u_(x.tag_string_artist)}));
+      return {items, more: items.length >= 90};
+    },
+  },
+  {
+    id: 'wallhaven', label: 'Wallhaven', group: 'picture', kind: 'api', needsLogin: false,
+    unlock: 'Wallpapers at full resolution, with their main colours. Only "safe" pictures are searched. Works without a key.',
+    secretHint: 'Optional: wallhaven.cc → Settings → Account → API Key.',
+    host: 'wallhaven.cc', signup: 'https://wallhaven.cc/settings/account',
+    fields: ['(not needed)', 'API key'],
+    pics: async (r, q, page) => {
+      const s = siteById('wallhaven');
+      const d = await pj(r, 'https://wallhaven.cc/api/v1/search?q=' + enc(q) + '&purity=100&categories=111&sorting=relevance&page=' + page + (hasLogin(s) ? '&apikey={{wallhaven:pass}}' : ''), 'wallhaven', 1400, 'wallhaven');
+      const items = (d.data || []).map(x => ({url: x.path, thumb: x.thumbs?.large || x.thumbs?.small || '', page: x.url || '',
+        title: 'Wallpaper ' + x.id + (x.resolution ? ' (' + x.resolution + ')' : ''), tags: q,
+        w: +x.dimension_x || 0, h: +x.dimension_y || 0, bytes: +x.file_size || 0, fmt: String(x.file_type || '').replace('image/', ''),
+        colours: [...new Set((x.colors || []).map(hexColour).filter(Boolean))].slice(0, 2)}));
+      return {items, more: (d.meta?.current_page || 1) < (d.meta?.last_page || 1)};
+    },
+  },
 ];
 const siteById = id => LOGIN_SITES.find(s => s.id === id);
 const credInfo = {};
@@ -230,8 +411,10 @@ async function loadCreds(){
 }
 function hasLogin(s){ const c = credInfo[s.id]; return !!(c && c.has_secret); }
 // Sites searched in this run: every site with a saved login (+ sites that need none).
-function activeSites(torrent){
-  return LOGIN_SITES.filter(s => s.kind !== 'token' && (s.group === 'torrent') === torrent && (!s.needsLogin || hasLogin(s)));
+// kind: 'file' | 'torrent' | 'picture'
+function activeSites(kind){
+  const g = kind === 'file' ? 'data' : kind;
+  return LOGIN_SITES.filter(s => s.kind !== 'token' && s.group === g && (!s.needsLogin || hasLogin(s)));
 }
 
 /* ---------- searching a site ---------- */
@@ -320,7 +503,7 @@ async function startSiteFile(d){
 /* ---------- Logins panel ---------- */
 async function testSite(s){
   if (s.kind === 'window'){
-    const txt = await invoke('site_fetch', {site: s.id, url: s.search('test'), script: s.script(), title: s.label + ' – Internet File Searcher', timeoutSecs: 60});
+    const txt = await invoke('site_fetch', {site: s.id, url: s.search('test'), script: s.script('test'), title: s.label + ' – Internet File Searcher', timeoutSecs: 60});
     const j = JSON.parse(txt);
     if (j.state === 'login') return {ok: false, text: 'not logged in – press "Log in" and sign in in the window'};
     if (j.state === 'error') return {ok: false, text: j.note || 'could not read the site'};
@@ -341,6 +524,10 @@ async function testSite(s){
     const res = await get('https://www.kaggle.com/api/v1/datasets/list?search=test&page=1', {json: true});
     return res.status === 200 ? {ok: true, text: 'API key works'} : {ok: false, text: 'Kaggle refused the username / key (HTTP ' + res.status + ')'};
   }
+  if (s.pics){
+    const res = await s.pics(fake, 'cat', 1);
+    return {ok: true, text: 'works – ' + res.items.length + ' pictures for "cat"'};
+  }
   if (s.fetchRows){
     const rows = await s.fetchRows(fake, 'test');
     return {ok: true, text: 'works – ' + rows.length + ' results for "test"'};
@@ -350,7 +537,7 @@ async function testSite(s){
 
 function renderLogins(){
   const box = $('loginList');
-  const groups = [['torrent', 'Torrent sites (used when Torrent is ticked)'], ['data', 'File / data sites (used when Torrent is not ticked)']];
+  const groups = [['data', 'File / data sites (used in File mode)'], ['torrent', 'Torrent sites (used in Torrent mode)'], ['picture', 'Picture sites (used in Picture mode)']];
   box.innerHTML = groups.map(([g, title]) => `<h3>${html(title)}</h3>` + LOGIN_SITES.filter(s => s.group === g).map(s => {
     const c = credInfo[s.id];
     const state = hasLogin(s) ? '<span class="chk ok">saved</span>' : s.needsLogin ? '<span class="sub">not set – not searched</span>' : '<span class="sub">optional</span>';

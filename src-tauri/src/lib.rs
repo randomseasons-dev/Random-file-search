@@ -10,6 +10,7 @@ use tokio::io::AsyncWriteExt;
 
 mod creds;
 mod details;
+mod images;
 mod sites;
 mod torrent;
 
@@ -385,6 +386,9 @@ fn magic_ok(ext: &str, h: &[u8]) -> Option<bool> {
         "png" => starts(&[0x89, b'P', b'N', b'G']),
         "jpg" | "jpeg" => starts(&[0xFF, 0xD8, 0xFF]),
         "gif" => starts(b"GIF8"),
+        "bmp" => starts(b"BM"),
+        "avif" => h.len() >= 12 && &h[4..8] == b"ftyp" && h[8..h.len().min(40)].windows(3).any(|w| w == b"avi"),
+        "svg" => String::from_utf8_lossy(&h[..h.len().min(4096)]).to_lowercase().contains("<svg"),
         "webp" => h.len() >= 12 && &h[0..4] == b"RIFF" && &h[8..12] == b"WEBP",
         "mp4" | "m4a" | "m4v" | "mov" => h.len() >= 8 && &h[4..8] == b"ftyp",
         "doc" | "xls" | "ppt" | "msi" => starts(&[0xD0, 0xCF, 0x11, 0xE0]),
@@ -1044,6 +1048,8 @@ pub fn run() {
             torrent::torrent_info,
             torrent::torrent_details,
             details::file_details,
+            images::probe_image,
+            images::fetch_image,
             torrent::torrent_scrape,
             torrent::torrent_start,
             torrent::torrent_cancel,

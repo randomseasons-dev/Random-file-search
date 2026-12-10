@@ -73,7 +73,7 @@ pub fn cred_delete(site: String) -> Result<(), String> {
     Ok(())
 }
 
-fn b64(data: &[u8]) -> String {
+pub fn b64(data: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     for c in data.chunks(3) {
@@ -101,6 +101,10 @@ pub fn auth_headers(url: &str) -> Vec<(String, String)> {
     } else if h == "huggingface.co" || h.ends_with(".huggingface.co") {
         if let Some((_, s)) = load("huggingface").filter(|(_, s)| !s.is_empty()) {
             out.push(("Authorization".into(), format!("Bearer {s}")));
+        }
+    } else if h == "api.pexels.com" {
+        if let Some((_, s)) = load("pexels").filter(|(_, s)| !s.is_empty()) {
+            out.push(("Authorization".into(), s));
         }
     } else if (h == "www.kaggle.com" || h == "kaggle.com") && url.contains("/api/") {
         if let Some((u, s)) = load("kaggle").filter(|(_, s)| !s.is_empty()) {
